@@ -1,7 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  compress: true,
+  poweredByHeader: false,
   images: {
+    formats: ["image/avif", "image/webp"],
     remotePatterns: [
       {
         protocol: "https",
@@ -23,6 +26,14 @@ const nextConfig: NextConfig = {
   },
   // Ensure MongoDB and other Node.js modules are never bundled into client code
   serverExternalPackages: ["mongodb"],
+  async rewrites() {
+    return [
+      {
+        source: "/favicon.ico",
+        destination: "/api/favicon?size=48",
+      },
+    ];
+  },
 };
 
 export default nextConfig;

@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import type { NextRequest } from "next/server";
 
 // Next.js 16: must be named "proxy" (not "middleware")
-export function proxy(request: NextRequest) {
+export function proxy() {
   const response = NextResponse.next();
 
   // ── Security Headers ──────────────────────────

@@ -7,10 +7,10 @@ import { apiClient } from "@/services/apiClient";
 import AdminDashboard from "@/components/AdminDashboard";
 
 /**
- * Admin page — fully client-side (no SSR, no SEO needed).
- * Hidden from search engines via metadata in layout or robots.
+ * Private admin workspace — fully client-side, non-indexed, and unlinked from
+ * all public visitor pages.
  */
-export default function AdminPage() {
+export default function PrivateAdminPage() {
   const [data, setData] = useState<PortfolioData>(INITIAL_DATA);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -28,7 +28,7 @@ export default function AdminPage() {
       <div className="min-h-[80vh] flex items-center justify-center">
         <div className="text-center space-y-4">
           <div className="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="text-slate-500 font-medium">Loading portfolio data…</p>
+          <p className="text-slate-500 font-medium">Loading workspace…</p>
         </div>
       </div>
     );

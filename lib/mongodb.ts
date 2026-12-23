@@ -31,14 +31,18 @@ function getClientPromise(): Promise<MongoClient> {
   };
 
   const client = new MongoClient(MONGODB_URI, options);
-  const promise = client.connect().then((c) => {
-    console.log("✅ Connected to MongoDB.");
-    return c;
-  });
+  const promise = client
+    .connect()
+    .then((c) => {
+      console.log("✅ Connected to MongoDB.");
+      return c;
+    })
+    .catch((err) => {
+      globalWithMongo._mongoClientPromise = undefined;
+      throw err;
+    });
 
-  if (process.env.NODE_ENV === "development") {
-    globalWithMongo._mongoClientPromise = promise;
-  }
+  globalWithMongo._mongoClientPromise = promise;
 
   return promise;
 }

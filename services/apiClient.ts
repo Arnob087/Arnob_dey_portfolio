@@ -79,6 +79,34 @@ export const apiClient = {
     }
   },
 
+  uploadAsset: async (
+    file: File,
+    filename?: string
+  ): Promise<{ success: boolean; url?: string; error?: string; filename?: string }> => {
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+
+      const res = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          file: base64,
+          filename: filename || file.name.replace(/\.[^/.]+$/, ""),
+        }),
+        credentials: "include",
+      });
+
+      return await res.json();
+    } catch {
+      return { success: false, error: "Network error during upload." };
+    }
+  },
+
   sendEmail: async (
     data: { name: string; email: string; message: string }
   ): Promise<{ success: boolean; error?: string }> => {
