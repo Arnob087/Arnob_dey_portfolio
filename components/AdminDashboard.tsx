@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useCallback } from "react";
+import Link from "next/link";
 import {
   Plus,
   Trash2,
@@ -25,6 +26,13 @@ import {
   Type,
   ExternalLink,
   Download,
+  ArrowUp,
+  ArrowDown,
+  Star,
+  Sparkles,
+  Phone,
+  MapPin,
+  FlaskConical,
 } from "lucide-react";
 import {
   PortfolioData,
@@ -34,9 +42,16 @@ import {
   Certification,
   Experience,
   Blog,
+  ContactDetail,
+  HighlightItem,
+  ResearchInterest,
+  ResearchPaper,
+  ResearchStatus,
 } from "@/types";
+import { DEFAULT_HIGHLIGHTS } from "@/lib/constants";
 import { apiClient } from "@/services/apiClient";
 import RichTextEditor from "./RichTextEditor";
+import ImageUploadField from "./ImageUploadField";
 
 // ─── Helpers ──────────────────────────────────────────────
 
@@ -51,9 +66,16 @@ function removeById<T extends { id: string }>(arr: T[], id: string): T[] {
   return arr.filter((item) => item.id !== id);
 }
 
-/**
- * Sanitize a filename: remove special chars, replace spaces with underscores.
- */
+function moveItem<T>(arr: T[], idx: number, direction: -1 | 1): T[] {
+  const target = idx + direction;
+  if (target < 0 || target >= arr.length) return arr;
+  const copy = [...arr];
+  const temp = copy[idx];
+  copy[idx] = copy[target];
+  copy[target] = temp;
+  return copy;
+}
+
 function sanitizeFilename(name: string): string {
   return name
     .trim()
@@ -62,29 +84,40 @@ function sanitizeFilename(name: string): string {
     .slice(0, 100);
 }
 
+const SKILL_COLORS = [
+  { label: "Indigo", value: "bg-indigo-500" },
+  { label: "Cyan", value: "bg-cyan-400" },
+  { label: "Emerald", value: "bg-emerald-500" },
+  { label: "Sky", value: "bg-sky-500" },
+  { label: "Violet", value: "bg-violet-500" },
+  { label: "Amber", value: "bg-amber-400" },
+  { label: "Rose", value: "bg-rose-500" },
+  { label: "Teal", value: "bg-teal-400" },
+  { label: "Orange", value: "bg-orange-500" },
+  { label: "Slate", value: "bg-slate-500" },
+];
+
+const SKILL_CATEGORIES = ["Frontend", "Backend", "Database", "Mobile", "AI & ML", "DevOps", "Tools"];
+
 // ─── Reusable UI Atoms ───────────────────────────────────
 
 const Label: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block">
     {children}
   </label>
 );
 
-const Input: React.FC<React.InputHTMLAttributes<HTMLInputElement>> = (
-  props,
-) => (
+const Input: React.FC<React.InputHTMLAttributes<HTMLInputElement>> = (props) => (
   <input
     {...props}
-    className={`w-full border p-3 md:p-4 rounded-2xl bg-white outline-none focus:ring-2 ring-indigo-500/10 ${props.className ?? ""}`}
+    className={`w-full border border-slate-200 px-4 py-3 rounded-xl bg-white text-sm text-slate-900 outline-none focus:ring-2 ring-indigo-500/15 focus:border-indigo-400 transition-all ${props.className ?? ""}`}
   />
 );
 
-const TextArea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement>> = (
-  props,
-) => (
+const TextArea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement>> = (props) => (
   <textarea
     {...props}
-    className={`w-full border p-3 md:p-4 rounded-2xl bg-white outline-none focus:ring-2 ring-indigo-500/10 resize-none ${props.className ?? ""}`}
+    className={`w-full border border-slate-200 px-4 py-3 rounded-xl bg-white text-sm text-slate-900 outline-none focus:ring-2 ring-indigo-500/15 focus:border-indigo-400 resize-none transition-all ${props.className ?? ""}`}
   />
 );
 
@@ -92,11 +125,41 @@ const DeleteBtn: React.FC<{ onClick: () => void }> = ({ onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className="text-red-500 hover:bg-red-50 p-2 rounded-lg transition-colors"
+    className="text-rose-500 hover:bg-rose-50 p-2 rounded-xl transition-colors"
     aria-label="Delete"
+    title="Delete item"
   >
-    <Trash2 size={20} />
+    <Trash2 size={17} />
   </button>
+);
+
+const OrderBtns: React.FC<{
+  index: number;
+  length: number;
+  onMove: (dir: -1 | 1) => void;
+}> = ({ index, length, onMove }) => (
+  <div className="flex items-center gap-1">
+    <button
+      type="button"
+      disabled={index === 0}
+      onClick={() => onMove(-1)}
+      className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-30 transition-colors"
+      aria-label="Move up"
+      title="Move up"
+    >
+      <ArrowUp size={15} />
+    </button>
+    <button
+      type="button"
+      disabled={index === length - 1}
+      onClick={() => onMove(1)}
+      className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-30 transition-colors"
+      aria-label="Move down"
+      title="Move down"
+    >
+      <ArrowDown size={15} />
+    </button>
+  </div>
 );
 
 // ─── Types ────────────────────────────────────────────────
@@ -104,10 +167,11 @@ const DeleteBtn: React.FC<{ onClick: () => void }> = ({ onClick }) => (
 type TabKey =
   | "profile"
   | "projects"
-  | "blogs"
-  | "certs"
-  | "exp"
+  | "research"
   | "stacks"
+  | "certs"
+  | "blogs"
+  | "exp"
   | "contact";
 type SaveStatus = "idle" | "saving" | "success" | "error";
 
@@ -125,26 +189,68 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabKey>("profile");
+  const [isDirty, setIsDirty] = useState(false);
   const [formData, setFormData] = useState<PortfolioData>({
     ...data,
     heroSubtitle: data.heroSubtitle || "",
+    location: data.location || "Bangladesh",
+    availableForWork:
+      typeof data.availableForWork === "boolean" ? data.availableForWork : true,
+    availabilityText: data.availabilityText || "Open to new opportunities",
+    replyTime: data.replyTime || "Typical reply: < 24 hours",
+    footerBio:
+      data.footerBio ||
+      "Designing and engineering thoughtful, high-performance digital products with modern web technologies.",
+    highlights:
+      Array.isArray(data.highlights) && data.highlights.length > 0
+        ? data.highlights
+        : DEFAULT_HIGHLIGHTS,
     resumeUrl: data.resumeUrl || "",
     resumeFilename: data.resumeFilename || "",
     contactDetails: data.contactDetails || [],
-    projects: data.projects || [],
+    projects: (data.projects || []).map((p) => ({
+      ...p,
+      repoUrl: p.repoUrl || "",
+      techStack: Array.isArray(p.techStack) ? p.techStack : [],
+    })),
     blogs: data.blogs || [],
-    skills: data.skills || [],
+    skills: (data.skills || []).map((s) => ({
+      ...s,
+      category: s.category || "",
+      icon: s.icon || "bg-indigo-500",
+    })),
     certifications: data.certifications || [],
-    education: data.education || [],
+    education: (data.education || []).map((e) => ({
+      ...e,
+      gpa: e.gpa || "",
+    })),
     experiences: data.experiences || [],
+    researchInterests: (data.researchInterests || []).map((r) => ({
+      ...r,
+      tags: Array.isArray(r.tags) ? r.tags : [],
+    })),
+    researchPapers: (data.researchPapers || []).map((p) => ({
+      ...p,
+      tags: Array.isArray(p.tags) ? p.tags : [],
+      paperUrl: p.paperUrl || "",
+      codeUrl: p.codeUrl || "",
+      doi: p.doi || "",
+      imageUrl: p.imageUrl || "",
+      featured: Boolean(p.featured),
+    })),
   });
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
-  const [isUploading, setIsUploading] = useState(false);
   const [isUploadingResume, setIsUploadingResume] = useState(false);
   const [isRevalidating, setIsRevalidating] = useState(false);
   const [resumeCustomName, setResumeCustomName] = useState(
-    data.resumeFilename || data.name?.replace(/\s+/g, "_") || "Resume",
+    data.resumeFilename || data.name?.replace(/\s+/g, "_") || "Resume"
   );
+
+  // Helper that marks form dirty whenever updated
+  const mutateForm = useCallback((updater: (prev: PortfolioData) => PortfolioData) => {
+    setFormData(updater);
+    setIsDirty(true);
+  }, []);
 
   // ── Auth ──────────────────────────────────────────
 
@@ -177,47 +283,23 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
     const success = await apiClient.updateData(formData);
     if (success) {
       onUpdate(formData);
+      setIsDirty(false);
       setSaveStatus("success");
 
       setIsRevalidating(true);
       await apiClient.revalidatePages();
       setIsRevalidating(false);
 
-      setTimeout(() => setSaveStatus("idle"), 2000);
+      setTimeout(() => setSaveStatus("idle"), 2500);
     } else {
       setSaveStatus("error");
       setTimeout(() => setSaveStatus("idle"), 3000);
     }
   }, [formData, onUpdate]);
 
-  // ── Profile Image Upload ──────────────────────────
+  // ── Resume Upload ─────────────────────────────────
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      alert("Please select a valid image file.");
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      alert("Image must be smaller than 5 MB.");
-      return;
-    }
-    setIsUploading(true);
-    const url = await apiClient.uploadImage(file);
-    setIsUploading(false);
-    if (url) {
-      setFormData((prev) => ({ ...prev, profileImageUrl: url }));
-    } else {
-      alert("Image upload failed. Check Cloudinary configuration.");
-    }
-  };
-
-  // ── Resume Upload with Custom Filename ────────────
-
-  const handleResumeUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-  ) => {
+  const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -237,72 +319,41 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
       return;
     }
 
-    // Use the custom name or fallback to owner name
-    const customName = sanitizeFilename(
-      resumeCustomName || formData.name || "Resume",
-    );
-
+    const customName = sanitizeFilename(resumeCustomName || formData.name || "Resume");
     if (!customName) {
       alert("Please enter a filename for the resume.");
       return;
     }
 
     setIsUploadingResume(true);
-
-    const base64 = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-
-    try {
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          file: base64,
-          filename: customName,
-        }),
-        credentials: "include",
-      });
-      const json = await res.json();
-      if (json.success && json.url) {
-        setFormData((prev) => ({
-          ...prev,
-          resumeUrl: json.url,
-          resumeFilename: customName,
-        }));
-      } else {
-        alert(json.error || "Resume upload failed. Please try again.");
-      }
-    } catch {
-      alert("Resume upload failed. Check your connection.");
-    }
-
+    const result = await apiClient.uploadAsset(file, customName);
     setIsUploadingResume(false);
+
+    if (result.success && result.url) {
+      mutateForm((prev) => ({
+        ...prev,
+        resumeUrl: result.url!,
+        resumeFilename: customName,
+      }));
+    } else {
+      alert(result.error || "Resume upload failed.");
+    }
+    e.target.value = "";
   };
 
   // ── Updaters ──────────────────────────────────────
 
   const updateField = <K extends keyof PortfolioData>(
     key: K,
-    value: PortfolioData[K],
+    value: PortfolioData[K]
   ) => {
-    setFormData((prev) => ({ ...prev, [key]: value }));
+    mutateForm((prev) => ({ ...prev, [key]: value }));
   };
 
   const updateSocial = (key: string, value: string) => {
-    setFormData((prev) => ({
+    mutateForm((prev) => ({
       ...prev,
       socials: { ...prev.socials, [key]: value },
-    }));
-  };
-
-  const updateContactDetail = (idx: number, value: string) => {
-    setFormData((prev) => ({
-      ...prev,
-      contactDetails: updateAtIndex(prev.contactDetails, idx, { value }),
     }));
   };
 
@@ -312,43 +363,36 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
 
   if (!isAuthenticated) {
     return (
-      <div className="min-h-[80vh] flex items-center justify-center px-4">
-        <div className="bg-white p-8 md:p-12 rounded-3xl shadow-xl border border-blue-100 max-w-md w-full text-center">
-          <div className="w-16 h-16 bg-indigo-50 text-indigo-600 rounded-full flex items-center justify-center mx-auto mb-6">
-            <Lock size={32} />
+      <div className="min-h-[78vh] flex items-center justify-center px-4">
+        <div className="bg-white p-8 md:p-11 rounded-3xl shadow-xl border border-slate-200 max-w-md w-full text-center">
+          <div className="w-14 h-14 bg-indigo-50 border border-indigo-100 text-indigo-600 rounded-2xl flex items-center justify-center mx-auto mb-5">
+            <Lock size={26} />
           </div>
-          <h1 className="font-serif text-2xl md:text-3xl font-bold text-slate-900 mb-2">
-            Admin Dashboard
+          <h1 className="font-display text-2xl md:text-3xl font-bold text-slate-900 mb-1.5">
+            Portfolio Studio
           </h1>
           <p className="text-slate-500 mb-8 text-sm">
-            Secure access to portfolio management
+            Enter your admin password to manage content &amp; uploads
           </p>
           <form onSubmit={handleLogin} className="space-y-4">
             <input
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 outline-none text-center text-lg"
+              className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none text-center text-lg bg-slate-50"
               placeholder="••••••••"
               autoFocus
               disabled={isLoggingIn}
             />
             {loginError && (
-              <p className="text-red-500 text-sm font-medium">{loginError}</p>
+              <p className="text-rose-500 text-xs font-semibold">{loginError}</p>
             )}
             <button
               type="submit"
               disabled={isLoggingIn}
-              className="w-full bg-indigo-600 text-white py-4 rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg disabled:opacity-60"
+              className="w-full bg-indigo-600 text-white py-3.5 rounded-xl font-bold text-sm hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-60"
             >
-              {isLoggingIn ? (
-                <span className="flex items-center justify-center gap-2">
-                  <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Verifying…
-                </span>
-              ) : (
-                "Unlock Editor"
-              )}
+              {isLoggingIn ? "Verifying…" : "Unlock Studio"}
             </button>
           </form>
         </div>
@@ -360,104 +404,177 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   // MAIN DASHBOARD
   // ═══════════════════════════════════════════════════
 
-  const tabs: { id: TabKey; label: string; icon: React.ReactNode }[] = [
-    { id: "profile", label: "Basic Info", icon: <User size={18} /> },
-    { id: "contact", label: "Contact", icon: <Mail size={18} /> },
-    { id: "stacks", label: "Tech Stacks", icon: <Globe size={18} /> },
-    { id: "projects", label: "Projects", icon: <ImageIcon size={18} /> },
-    { id: "blogs", label: "Blogs", icon: <FileText size={18} /> },
-    { id: "certs", label: "Certs", icon: <Award size={18} /> },
-    { id: "exp", label: "Exp & Edu", icon: <GraduationCap size={18} /> },
+  const tabs: { id: TabKey; label: string; icon: React.ReactNode; count?: number }[] = [
+    { id: "profile", label: "Identity & Hero", icon: <User size={16} /> },
+    {
+      id: "projects",
+      label: "Projects",
+      icon: <ImageIcon size={16} />,
+      count: formData.projects.length,
+    },
+    {
+      id: "research",
+      label: "Research",
+      icon: <FlaskConical size={16} />,
+      count:
+        (formData.researchInterests?.length || 0) +
+        (formData.researchPapers?.length || 0),
+    },
+    {
+      id: "stacks",
+      label: "Tech Stacks",
+      icon: <Globe size={16} />,
+      count: formData.skills.length,
+    },
+    {
+      id: "certs",
+      label: "Certificates",
+      icon: <Award size={16} />,
+      count: formData.certifications.length,
+    },
+    {
+      id: "blogs",
+      label: "Blogs",
+      icon: <FileText size={16} />,
+      count: formData.blogs.length,
+    },
+    {
+      id: "exp",
+      label: "Exp & Edu",
+      icon: <GraduationCap size={16} />,
+      count: formData.experiences.length + formData.education.length,
+    },
+    {
+      id: "contact",
+      label: "Contact",
+      icon: <Mail size={16} />,
+      count: formData.contactDetails.length,
+    },
   ];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-8 md:py-12">
-      {/* ── Header ─────────────────────────────────── */}
-      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-10 gap-6">
+    <div className="max-w-7xl mx-auto px-2 sm:px-4 py-4 md:py-8">
+      {/* ── Top Control Bar ───────────────────────── */}
+      <div className="sticky top-16 z-30 bg-white/95 backdrop-blur-xl rounded-2xl border border-slate-200 shadow-sm p-3.5 sm:p-5 mb-6 sm:mb-8 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3.5">
         <div>
-          <h1 className="font-serif text-3xl md:text-4xl font-bold text-slate-900">
-            Portfolio Control
-          </h1>
-          <p className="text-indigo-600 flex items-center gap-2 text-sm mt-1 font-medium">
-            <CheckCircle size={16} /> Live MongoDB Sync
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+              Portfolio Studio
+            </h1>
+            {isDirty ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-bold uppercase tracking-wider">
+                Unsaved changes
+              </span>
+            ) : (
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1">
+                <CheckCircle size={11} /> Synced
+              </span>
+            )}
+          </div>
+          <p className="text-slate-500 text-xs mt-1 flex items-center gap-2">
+            Live MongoDB Sync &bull; Upload images directly to Cloudinary
             {isRevalidating && (
-              <span className="text-amber-500 flex items-center gap-1 ml-2">
-                <RefreshCw size={14} className="animate-spin" /> Rebuilding
-                pages…
+              <span className="text-indigo-600 font-semibold flex items-center gap-1">
+                <RefreshCw size={12} className="animate-spin" /> Rebuilding site…
               </span>
             )}
           </p>
         </div>
-        <div className="flex flex-col sm:flex-row gap-4 w-full lg:w-auto">
+
+        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+          <Link
+            href="/"
+            target="_blank"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold transition-colors"
+          >
+            <ExternalLink size={14} /> View Live
+          </Link>
+
           <button
+            type="button"
             onClick={handleSave}
             disabled={saveStatus === "saving"}
-            className={`flex items-center gap-2 px-8 py-3 rounded-full font-bold transition-all shadow-lg justify-center sm:min-w-[200px] ${saveStatus === "success"
-              ? "bg-green-500 text-white"
-              : saveStatus === "error"
-                ? "bg-red-500 text-white"
+            className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold text-xs transition-all shadow-md justify-center min-w-[165px] ${
+              saveStatus === "success"
+                ? "bg-emerald-600 text-white"
+                : saveStatus === "error"
+                ? "bg-rose-600 text-white"
                 : "bg-indigo-600 text-white hover:bg-indigo-700"
-              }`}
+            }`}
           >
             {saveStatus === "saving" ? (
-              <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+              <RefreshCw size={14} className="animate-spin" />
             ) : saveStatus === "success" ? (
               <>
-                <CheckCircle size={20} /> Saved &amp; Published!
+                <CheckCircle size={15} /> Published!
               </>
             ) : saveStatus === "error" ? (
               <>Save Failed — Retry</>
             ) : (
               <>
-                <Save size={20} /> Save &amp; Publish
+                <Save size={15} /> Save &amp; Publish
               </>
             )}
           </button>
+
           <button
+            type="button"
             onClick={async () => {
               await apiClient.logout();
               setIsAuthenticated(false);
             }}
-            className="flex items-center gap-2 bg-slate-100 text-slate-600 px-6 py-3 rounded-full font-bold hover:bg-slate-200 transition-all justify-center"
+            className="inline-flex items-center gap-1.5 bg-slate-100 text-slate-600 px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-200 transition-colors"
           >
-            <LogOut size={18} /> Logout
+            <LogOut size={14} /> Logout
           </button>
         </div>
       </div>
 
-      <div className="flex flex-col lg:flex-row gap-8">
+      <div className="flex flex-col lg:flex-row gap-6">
         {/* ── Sidebar ─────────────────────────────── */}
-        <div className="lg:w-64 space-y-2 overflow-x-auto lg:overflow-visible flex lg:flex-col pb-4 lg:pb-0">
+        <div className="lg:w-60 shrink-0 flex lg:flex-col gap-1.5 overflow-x-auto pb-2 lg:pb-0">
           {tabs.map((tab) => (
             <button
               key={tab.id}
+              type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`whitespace-nowrap flex-shrink-0 lg:w-full text-left px-5 md:px-6 py-3 md:py-4 rounded-2xl font-bold transition-all flex items-center gap-3 ${activeTab === tab.id
-                ? "bg-indigo-600 text-white shadow-xl lg:translate-x-2"
-                : "text-slate-600 hover:bg-white"
-                }`}
+              className={`whitespace-nowrap shrink-0 lg:w-full text-left px-4 py-3 rounded-xl text-xs font-bold transition-all flex items-center justify-between gap-3 ${
+                activeTab === tab.id
+                  ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/20"
+                  : "bg-white border border-slate-200/80 text-slate-600 hover:border-indigo-300 hover:text-indigo-700"
+              }`}
             >
-              {tab.icon} {tab.label}
+              <span className="flex items-center gap-2.5">
+                {tab.icon}
+                {tab.label}
+              </span>
+              {typeof tab.count === "number" && (
+                <span
+                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md ${
+                    activeTab === tab.id
+                      ? "bg-white/20 text-white"
+                      : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              )}
             </button>
           ))}
         </div>
 
         {/* ── Content Area ────────────────────────── */}
-        <div className="flex-grow bg-white/70 backdrop-blur rounded-[2.5rem] p-6 md:p-10 shadow-sm border border-slate-100 min-w-0">
-          {/* ════════ PROFILE TAB ════════ */}
+        <div className="flex-1 bg-white rounded-3xl p-5 sm:p-8 shadow-sm border border-slate-200 min-w-0">
+          {/* ════════ IDENTITY & HERO TAB ════════ */}
           {activeTab === "profile" && (
-            <div className="space-y-12">
-              <section className="space-y-8">
-                <div className="flex items-center gap-3 text-indigo-600">
-                  <User size={24} />
-                  <h2 className="text-2xl md:text-3xl font-bold text-slate-800">
-                    Basic Identity
-                  </h2>
-                </div>
+            <div className="space-y-10">
+              <section className="space-y-6">
+                <h2 className="font-display text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+                  <User size={22} className="text-indigo-600" /> Identity &amp; Hero Settings
+                </h2>
 
-                {/* Name + Tagline */}
-                <div className="grid md:grid-cols-2 gap-6 md:gap-8">
-                  <div className="space-y-2">
+                <div className="grid md:grid-cols-2 gap-5">
+                  <div className="space-y-1.5">
                     <Label>Full Name *</Label>
                     <Input
                       value={formData.name}
@@ -465,298 +582,279 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                       placeholder="Your full name"
                     />
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     <Label>Hero Tagline</Label>
                     <Input
                       value={formData.tagline}
                       onChange={(e) => updateField("tagline", e.target.value)}
-                      placeholder="e.g. Full-Stack Developer"
+                      placeholder="e.g. Full-Stack Developer & Designer"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Primary Email</Label>
+                    <Input
+                      type="email"
+                      value={formData.email}
+                      onChange={(e) => updateField("email", e.target.value)}
+                      placeholder="your@email.com"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Location (shown in UI badges)</Label>
+                    <Input
+                      value={formData.location || ""}
+                      onChange={(e) => updateField("location", e.target.value)}
+                      placeholder="e.g. Dhaka, Bangladesh"
                     />
                   </div>
                 </div>
 
-                {/* Hero Subtitle */}
-                <div className="space-y-2 p-6 rounded-2xl border-2 border-dashed border-indigo-200 bg-indigo-50/30">
-                  <div className="flex items-center gap-2 mb-1">
-                    <Type size={16} className="text-indigo-600" />
-                    <Label>Hero Subtitle</Label>
+                {/* Availability & Reply Controls */}
+                <div className="p-5 rounded-2xl bg-emerald-50/60 border border-emerald-200 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">Availability Status Badge</p>
+                      <p className="text-xs text-slate-500">
+                        Shown in the Navbar and Hero section.
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={formData.availableForWork ?? true}
+                        onChange={(e) => updateField("availableForWork", e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-300 rounded-full peer peer-checked:bg-emerald-500 relative transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5" />
+                      <span className="text-xs font-bold text-slate-700">
+                        {formData.availableForWork ? "Available" : "Unavailable"}
+                      </span>
+                    </label>
                   </div>
-                  <p className="text-xs text-slate-400 mb-3">
-                    This text appears below your tagline on the home page hero
-                    section. Write a short, compelling introduction.
-                  </p>
-                  <TextArea
-                    rows={3}
-                    value={formData.heroSubtitle}
-                    onChange={(e) =>
-                      updateField("heroSubtitle", e.target.value)
-                    }
-                    maxLength={500}
-                    placeholder="e.g. I build modern web experiences with clean code and thoughtful design..."
-                  />
-                  <p className="text-xs text-slate-400 text-right">
-                    {formData.heroSubtitle?.length || 0} / 500
-                  </p>
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <Label>Badge Text</Label>
+                      <Input
+                        value={formData.availabilityText || ""}
+                        onChange={(e) => updateField("availabilityText", e.target.value)}
+                        placeholder="e.g. Open to new opportunities"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Contact Reply Time</Label>
+                      <Input
+                        value={formData.replyTime || ""}
+                        onChange={(e) => updateField("replyTime", e.target.value)}
+                        placeholder="e.g. Typical reply: < 24 hours"
+                      />
+                    </div>
+                  </div>
                 </div>
 
-                {/* Profile Picture + Email */}
-                <div className="grid md:grid-cols-3 gap-8 pt-4">
-                  <div className="space-y-4">
-                    <Label>Profile Picture</Label>
-                    <div className="relative group w-full aspect-square bg-slate-100 rounded-[2rem] overflow-hidden border-2 border-dashed border-slate-200 hover:border-indigo-400 transition-all">
-                      {formData.profileImageUrl ? (
-                        <img
-                          src={formData.profileImageUrl}
-                          alt="Profile"
-                          className="w-full h-full object-cover"
+                {/* Profile Picture Upload */}
+                <div className="grid md:grid-cols-12 gap-6 items-start">
+                  <div className="md:col-span-4">
+                    <ImageUploadField
+                      label="Profile Picture"
+                      value={formData.profileImageUrl}
+                      onChange={(url) => updateField("profileImageUrl", url)}
+                      filenameHint={`${formData.name || "profile"}-avatar`}
+                      aspect="square"
+                      helperText="Square / portrait photo recommended"
+                    />
+                  </div>
+                  <div className="md:col-span-8 space-y-5">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <Type size={14} className="text-indigo-600" />
+                        <Label>Hero Subtitle (Rich Text)</Label>
+                      </div>
+                      <RichTextEditor
+                        value={formData.heroSubtitle || ""}
+                        onChange={(val) => updateField("heroSubtitle", val)}
+                        placeholder="Short, compelling introduction below your headline..."
+                        height={120}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Footer Bio</Label>
+                      <TextArea
+                        rows={2}
+                        value={formData.footerBio || ""}
+                        onChange={(e) => updateField("footerBio", e.target.value)}
+                        placeholder="Short tagline shown in the site footer..."
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Resume / CV Upload */}
+                <div className="space-y-4 p-5 rounded-2xl border border-indigo-200 bg-indigo-50/40">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label>Resume / CV (PDF)</Label>
+                    {formData.resumeUrl && (
+                      <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-1">
+                        <CheckCircle size={12} /> Uploaded
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid sm:grid-cols-12 gap-3 items-end">
+                    <div className="sm:col-span-7 space-y-1.5">
+                      <Label>Download Filename</Label>
+                      <div className="flex items-center">
+                        <Input
+                          value={resumeCustomName}
+                          onChange={(e) => setResumeCustomName(e.target.value)}
+                          placeholder="e.g. Arnob_Dey_Resume"
+                          className="!rounded-r-none"
                         />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-slate-400">
-                          <ImageIcon size={40} />
-                        </div>
-                      )}
-                      <label className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center text-white cursor-pointer">
-                        <Upload size={24} className="mb-2" />
-                        <span className="text-xs font-bold uppercase">
-                          Upload New
+                        <span className="px-3.5 py-3 bg-slate-100 border border-l-0 border-slate-200 rounded-r-xl text-slate-500 font-mono text-xs">
+                          .pdf
                         </span>
+                      </div>
+                    </div>
+                    <div className="sm:col-span-5 flex gap-2">
+                      <label className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer transition-colors">
+                        <Upload size={14} />
+                        {isUploadingResume ? "Uploading…" : "Upload PDF"}
                         <input
                           type="file"
+                          accept=".pdf,image/*"
                           className="hidden"
-                          accept="image/*"
-                          onChange={handleImageUpload}
-                          disabled={isUploading}
+                          disabled={isUploadingResume}
+                          onChange={handleResumeUpload}
                         />
                       </label>
-                      {isUploading && (
-                        <div className="absolute inset-0 bg-white/60 flex items-center justify-center">
-                          <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="md:col-span-2 space-y-4">
-                    <div className="space-y-2">
-                      <Label>Profile Image Link (Cloudinary)</Label>
-                      <Input
-                        value={formData.profileImageUrl}
-                        onChange={(e) =>
-                          updateField("profileImageUrl", e.target.value)
-                        }
-                        placeholder="https://res.cloudinary.com/..."
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Email Address</Label>
-                      <Input
-                        type="email"
-                        value={formData.email}
-                        onChange={(e) => updateField("email", e.target.value)}
-                        placeholder="your@email.com"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* ════════ RESUME UPLOAD WITH CUSTOM FILENAME ════════ */}
-                <div className="space-y-4 p-6 rounded-2xl border-2 border-dashed border-emerald-200 bg-emerald-50/30">
-                  <div className="flex items-center gap-2">
-                    <FileText size={16} className="text-emerald-600" />
-                    <Label>Resume / CV</Label>
-                  </div>
-                  <p className="text-xs text-slate-400">
-                    Upload your resume (PDF or image). Set a custom download
-                    filename below — when visitors download your resume, the file
-                    will be saved with this name.
-                  </p>
-
-                  {/* Custom Filename Input */}
-                  <div className="space-y-2">
-                    <Label>Download Filename</Label>
-                    <div className="flex items-center gap-2">
-                      <Input
-                        value={resumeCustomName}
-                        onChange={(e) => setResumeCustomName(e.target.value)}
-                        placeholder="e.g. Arnob_Dey"
-                        className="!rounded-r-none"
-                      />
-                      <span className="px-4 py-3 md:py-4 bg-slate-100 border border-l-0 rounded-r-2xl text-slate-500 font-mono text-sm whitespace-nowrap">
-                        .pdf
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400">
-                      Visitors will download:{" "}
-                      <span className="font-mono font-bold text-emerald-600">
-                        {sanitizeFilename(resumeCustomName || "Resume")}.pdf
-                      </span>
-                    </p>
-                  </div>
-
-                  {/* Upload + Preview + Remove Buttons */}
-                  <div className="flex flex-col sm:flex-row gap-4 pt-2">
-                    <label
-                      className={`flex items-center gap-2 px-6 py-3 rounded-xl font-bold cursor-pointer transition-all w-full sm:w-auto justify-center ${isUploadingResume
-                        ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-                        : "bg-emerald-600 text-white hover:bg-emerald-700 shadow-lg shadow-emerald-600/20"
-                        }`}
-                    >
-                      {isUploadingResume ? (
+                      {formData.resumeUrl && (
                         <>
-                          <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                          Uploading…
-                        </>
-                      ) : (
-                        <>
-                          <Upload size={18} />
-                          Upload Resume
+                          <a
+                            href={formData.resumeUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="p-3 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            title="Preview / Download"
+                          >
+                            <Download size={15} />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateField("resumeUrl", "");
+                              updateField("resumeFilename", "");
+                            }}
+                            className="p-3 rounded-xl border border-rose-200 bg-white text-rose-500 hover:bg-rose-50"
+                            title="Remove resume"
+                          >
+                            <Trash2 size={15} />
+                          </button>
                         </>
                       )}
-                      <input
-                        type="file"
-                        className="hidden"
-                        accept=".pdf,image/*"
-                        onChange={handleResumeUpload}
-                        disabled={isUploadingResume}
-                      />
-                    </label>
-
-                    {formData.resumeUrl && (
-                      <a
-                        href={formData.resumeUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center gap-2 px-6 py-3 rounded-xl font-bold border border-emerald-200 text-emerald-700 hover:bg-emerald-50 transition-all w-full sm:w-auto justify-center"
-                      >
-                        <ExternalLink size={18} />
-                        Preview
-                      </a>
-                    )}
-
-                    {formData.resumeUrl && (
-                      <a
-                        href={formData.resumeUrl}
-                        download={`${sanitizeFilename(resumeCustomName || "Resume")}.pdf`}
-                        className="flex items-center gap-2 px-6 py-3 rounded-xl font-bold border border-indigo-200 text-indigo-700 hover:bg-indigo-50 transition-all w-full sm:w-auto justify-center"
-                      >
-                        <Download size={18} />
-                        Test Download
-                      </a>
-                    )}
-
-                    {formData.resumeUrl && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          updateField("resumeUrl", "");
-                          updateField("resumeFilename", "");
-                        }}
-                        className="flex items-center gap-2 px-6 py-3 rounded-xl font-bold text-red-500 hover:bg-red-50 transition-all w-full sm:w-auto justify-center"
-                      >
-                        <Trash2 size={18} />
-                        Remove
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Resume URL (auto-filled) */}
-                  <div className="space-y-2 pt-2">
-                    <Label>Resume URL (auto-filled after upload)</Label>
-                    <Input
-                      value={formData.resumeUrl || ""}
-                      onChange={(e) =>
-                        updateField("resumeUrl", e.target.value)
-                      }
-                      placeholder="https://res.cloudinary.com/... or paste any URL"
-                    />
-                  </div>
-
-                  {/* Status */}
-                  {formData.resumeUrl ? (
-                    <div className="flex items-center gap-2 text-emerald-600 text-sm font-medium bg-emerald-50 p-3 rounded-xl">
-                      <CheckCircle size={16} />
-                      <span>
-                        Resume uploaded as{" "}
-                        <span className="font-mono font-bold">
-                          {formData.resumeFilename ||
-                            sanitizeFilename(resumeCustomName || "Resume")}
-                          .pdf
-                        </span>{" "}
-                        — visible on home page
-                      </span>
                     </div>
-                  ) : (
-                    <div className="flex items-center gap-2 text-slate-400 text-sm">
-                      <FileText size={16} />
-                      No resume uploaded — &quot;View my work&quot; button will
-                      show instead
-                    </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* About Me */}
-                <div className="space-y-2 pt-4">
-                  <div className="flex items-center gap-2 mb-2">
-                    <FileText size={16} className="text-indigo-600" />
-                    <Label>About Me (Full Biography)</Label>
-                  </div>
-                  <p className="text-xs text-slate-400 mb-2">
-                    Your detailed bio shown in the About section of the home
-                    page. This is separate from the Hero Subtitle above.
-                  </p>
-                  <TextArea
-                    rows={6}
+                <div className="space-y-1.5">
+                  <Label>About Me — Full Biography (Rich Text)</Label>
+                  <RichTextEditor
                     value={formData.about}
-                    onChange={(e) => updateField("about", e.target.value)}
-                    placeholder="Write a compelling biography..."
+                    onChange={(val) => updateField("about", val)}
+                    placeholder="Write your full story, mission, and background..."
+                    height={180}
                   />
                 </div>
               </section>
 
-              {/* Social Connections */}
-              <section className="space-y-8 pt-8 border-t border-slate-100">
-                <div className="flex items-center gap-3 text-indigo-600">
-                  <Globe size={24} />
-                  <h2 className="text-2xl md:text-3xl font-bold text-slate-800">
-                    Social Connections
-                  </h2>
+              {/* Highlights / Pillars */}
+              <section className="space-y-4 pt-8 border-t border-slate-200">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
+                      <Sparkles size={18} className="text-indigo-600" /> About Section Highlights
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      The 3 mini cards shown at the bottom of your About section.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateField("highlights", [
+                        ...(formData.highlights || []),
+                        { id: uid(), title: "", subtitle: "" } as HighlightItem,
+                      ])
+                    }
+                    className="text-xs font-bold text-indigo-600 bg-indigo-50 px-3.5 py-2 rounded-xl hover:bg-indigo-100"
+                  >
+                    + Add Highlight
+                  </button>
                 </div>
-                <div className="grid md:grid-cols-2 gap-6 md:gap-8">
+                <div className="grid md:grid-cols-3 gap-4">
+                  {(formData.highlights || []).map((hl, idx) => (
+                    <div
+                      key={hl.id}
+                      className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-mono text-slate-400">
+                          CARD 0{idx + 1}
+                        </span>
+                        <DeleteBtn
+                          onClick={() =>
+                            updateField(
+                              "highlights",
+                              removeById(formData.highlights || [], hl.id)
+                            )
+                          }
+                        />
+                      </div>
+                      <Input
+                        value={hl.title}
+                        placeholder="e.g. Clean Architecture"
+                        onChange={(e) =>
+                          updateField(
+                            "highlights",
+                            updateAtIndex(formData.highlights || [], idx, {
+                              title: e.target.value,
+                            })
+                          )
+                        }
+                      />
+                      <Input
+                        value={hl.subtitle}
+                        placeholder="e.g. Maintainable, typed systems"
+                        onChange={(e) =>
+                          updateField(
+                            "highlights",
+                            updateAtIndex(formData.highlights || [], idx, {
+                              subtitle: e.target.value,
+                            })
+                          )
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* Social Links */}
+              <section className="space-y-5 pt-8 border-t border-slate-200">
+                <h3 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <Globe size={18} className="text-indigo-600" /> Social Links
+                </h3>
+                <div className="grid md:grid-cols-2 gap-4">
                   {[
-                    {
-                      key: "github",
-                      label: "GitHub",
-                      icon: <Github size={12} />,
-                      ph: "https://github.com/you",
-                    },
-                    {
-                      key: "linkedin",
-                      label: "LinkedIn",
-                      icon: <Linkedin size={12} />,
-                      ph: "https://linkedin.com/in/you",
-                    },
-                    {
-                      key: "instagram",
-                      label: "Instagram",
-                      icon: <Instagram size={12} />,
-                      ph: "https://instagram.com/you",
-                    },
-                    {
-                      key: "facebook",
-                      label: "Facebook",
-                      icon: <Facebook size={12} />,
-                      ph: "https://facebook.com/you",
-                    },
+                    { key: "github", label: "GitHub", icon: <Github size={12} />, ph: "https://github.com/you" },
+                    { key: "linkedin", label: "LinkedIn", icon: <Linkedin size={12} />, ph: "https://linkedin.com/in/you" },
+                    { key: "instagram", label: "Instagram", icon: <Instagram size={12} />, ph: "https://instagram.com/you" },
+                    { key: "facebook", label: "Facebook", icon: <Facebook size={12} />, ph: "https://facebook.com/you" },
                   ].map((s) => (
-                    <div key={s.key} className="space-y-2">
-                      <label className="flex items-center gap-2 text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                        {s.icon} {s.label} URL
+                    <div key={s.key} className="space-y-1.5">
+                      <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                        {s.icon} {s.label}
                       </label>
                       <Input
-                        value={
-                          formData.socials[
-                          s.key as keyof typeof formData.socials
-                          ] || ""
-                        }
+                        value={formData.socials[s.key as keyof typeof formData.socials] || ""}
                         onChange={(e) => updateSocial(s.key, e.target.value)}
                         placeholder={s.ph}
                       />
@@ -767,244 +865,758 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
             </div>
           )}
 
-          {/* ════════ CONTACT TAB ════════ */}
-          {activeTab === "contact" && (
-            <div className="space-y-8">
-              <h2 className="text-2xl md:text-3xl font-bold text-slate-800">
-                Get In Touch
-              </h2>
-              <p className="bg-indigo-50 text-indigo-700 p-4 rounded-xl text-sm border border-indigo-100">
-                Contact fields are fixed. You can update the values only.
-              </p>
-              <div className="grid gap-6">
-                {(formData.contactDetails || []).map((detail, idx) => (
-                  <div
-                    key={detail.id}
-                    className="p-4 md:p-6 border rounded-2xl bg-white flex flex-col md:flex-row gap-4 items-center"
-                  >
-                    <div className="w-full md:w-1/4">
-                      <Label>{detail.label}</Label>
-                      <div className="w-full p-3 rounded-xl bg-slate-50 border mt-1 text-slate-400 font-medium">
-                        Fixed Field
-                      </div>
-                    </div>
-                    <div className="w-full md:flex-grow">
-                      <Label>Value</Label>
-                      <Input
-                        className="mt-1 font-bold"
-                        value={detail.value}
-                        onChange={(e) =>
-                          updateContactDetail(idx, e.target.value)
-                        }
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* ════════ TECH STACKS TAB ════════ */}
-          {activeTab === "stacks" && (
-            <div className="space-y-8">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <h2 className="text-2xl md:text-3xl font-bold">Tech Stacks</h2>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateField("skills", [
-                      ...formData.skills,
-                      {
-                        id: uid(),
-                        name: "",
-                        icon: "bg-indigo-500",
-                        docUrl: "",
-                      } as Skill,
-                    ])
-                  }
-                  className="text-indigo-600 font-bold bg-indigo-50 px-4 py-2 rounded-xl w-full sm:w-auto text-center"
-                >
-                  + Add Skill
-                </button>
-              </div>
-              <div className="grid gap-4">
-                {formData.skills.map((s, idx) => (
-                  <div
-                    key={s.id}
-                    className="flex flex-col md:flex-row gap-4 p-4 border rounded-2xl items-center bg-white"
-                  >
-                    <Input
-                      className="md:!w-1/3 bg-slate-50 font-bold"
-                      value={s.name}
-                      placeholder="Skill Name"
-                      onChange={(e) =>
-                        updateField(
-                          "skills",
-                          updateAtIndex(formData.skills, idx, {
-                            name: e.target.value,
-                          }),
-                        )
-                      }
-                    />
-                    <Input
-                      className="bg-slate-50"
-                      value={s.docUrl}
-                      placeholder="Documentation URL"
-                      onChange={(e) =>
-                        updateField(
-                          "skills",
-                          updateAtIndex(formData.skills, idx, {
-                            docUrl: e.target.value,
-                          }),
-                        )
-                      }
-                    />
-                    <DeleteBtn
-                      onClick={() =>
-                        updateField("skills", removeById(formData.skills, s.id))
-                      }
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {/* ════════ PROJECTS TAB ════════ */}
           {activeTab === "projects" && (
-            <div className="space-y-8">
+            <div className="space-y-6">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <h2 className="text-2xl md:text-3xl font-bold">Projects</h2>
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-slate-900">Projects</h2>
+                  <p className="text-xs text-slate-500">
+                    Upload cover images, toggle Featured for the hero bento slot, and add GitHub repo + tech tags.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
                     updateField("projects", [
-                      ...formData.projects,
                       {
                         id: uid(),
                         title: "New Project",
                         description: "",
                         imageUrl: "",
                         link: "",
+                        repoUrl: "",
                         videoUrl: "",
+                        techStack: [],
                         category: "web",
-                        featured: true,
+                        featured: false,
                       } as Project,
+                      ...formData.projects,
                     ])
                   }
-                  className="flex items-center gap-2 text-indigo-600 font-bold bg-indigo-50 px-5 py-3 rounded-2xl w-full sm:w-auto justify-center"
+                  className="inline-flex items-center gap-2 bg-indigo-600 text-white text-xs font-bold px-5 py-3 rounded-xl hover:bg-indigo-700 shadow-md"
                 >
-                  <Plus size={20} /> New Project
+                  <Plus size={16} /> Add Project
                 </button>
               </div>
-              <div className="grid gap-8">
+
+              <div className="space-y-6">
                 {formData.projects.map((p, idx) => (
                   <div
                     key={p.id}
-                    className="p-6 md:p-8 border rounded-[2rem] bg-white space-y-6"
+                    className={`p-5 sm:p-6 border rounded-2xl space-y-5 transition-all ${
+                      p.featured
+                        ? "border-indigo-300 bg-indigo-50/25"
+                        : "border-slate-200 bg-slate-50/40"
+                    }`}
                   >
-                    <div className="flex justify-between items-center">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/80">
                       <input
-                        className="font-bold text-xl md:text-2xl bg-transparent border-b outline-none w-2/3 focus:border-indigo-600"
+                        className="font-display font-bold text-lg sm:text-xl bg-transparent outline-none flex-1 min-w-[180px] text-slate-900 focus:text-indigo-700"
                         value={p.title}
+                        placeholder="Project Title"
                         onChange={(e) =>
                           updateField(
                             "projects",
-                            updateAtIndex(formData.projects, idx, {
-                              title: e.target.value,
-                            }),
+                            updateAtIndex(formData.projects, idx, { title: e.target.value })
                           )
                         }
                       />
-                      <DeleteBtn
-                        onClick={() =>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateField(
+                              "projects",
+                              updateAtIndex(formData.projects, idx, { featured: !p.featured })
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all ${
+                            p.featured
+                              ? "bg-amber-100 text-amber-700 border border-amber-200"
+                              : "bg-white text-slate-500 border border-slate-200 hover:border-amber-300"
+                          }`}
+                        >
+                          <Star size={12} className={p.featured ? "fill-amber-500 text-amber-500" : ""} />
+                          {p.featured ? "Featured" : "Mark Featured"}
+                        </button>
+                        <OrderBtns
+                          index={idx}
+                          length={formData.projects.length}
+                          onMove={(dir) => updateField("projects", moveItem(formData.projects, idx, dir))}
+                        />
+                        <DeleteBtn
+                          onClick={() =>
+                            updateField("projects", removeById(formData.projects, p.id))
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid lg:grid-cols-12 gap-6">
+                      <div className="lg:col-span-5">
+                        <ImageUploadField
+                          label="Project Cover Image"
+                          value={p.imageUrl}
+                          onChange={(url) =>
+                            updateField(
+                              "projects",
+                              updateAtIndex(formData.projects, idx, { imageUrl: url })
+                            )
+                          }
+                          filenameHint={`project-${p.title || idx + 1}`}
+                          aspect="video"
+                        />
+                      </div>
+
+                      <div className="lg:col-span-7 grid sm:grid-cols-2 gap-4 content-start">
+                        <div className="space-y-1.5">
+                          <Label>Category</Label>
+                          <select
+                            className="w-full border border-slate-200 px-4 py-3 rounded-xl bg-white text-sm outline-none focus:border-indigo-400"
+                            value={p.category}
+                            onChange={(e) =>
+                              updateField(
+                                "projects",
+                                updateAtIndex(formData.projects, idx, {
+                                  category: e.target.value as Project["category"],
+                                })
+                              )
+                            }
+                          >
+                            <option value="web">Web</option>
+                            <option value="mobile">Mobile</option>
+                            <option value="ai">AI</option>
+                          </select>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Live Demo URL</Label>
+                          <Input
+                            value={p.link}
+                            placeholder="https://myproject.com"
+                            onChange={(e) =>
+                              updateField(
+                                "projects",
+                                updateAtIndex(formData.projects, idx, { link: e.target.value })
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>GitHub / Source Repo URL</Label>
+                          <Input
+                            value={p.repoUrl || ""}
+                            placeholder="https://github.com/user/repo"
+                            onChange={(e) =>
+                              updateField(
+                                "projects",
+                                updateAtIndex(formData.projects, idx, { repoUrl: e.target.value })
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Demo Video URL (YouTube / MP4)</Label>
+                          <Input
+                            value={p.videoUrl || ""}
+                            placeholder="https://youtube.com/watch?v=..."
+                            onChange={(e) =>
+                              updateField(
+                                "projects",
+                                updateAtIndex(formData.projects, idx, { videoUrl: e.target.value })
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="sm:col-span-2 space-y-1.5">
+                          <Label>Tech Stack Tags (comma-separated)</Label>
+                          <Input
+                            value={(p.techStack || []).join(", ")}
+                            placeholder="e.g. Next.js, TypeScript, MongoDB, Tailwind"
+                            onChange={(e) =>
+                              updateField(
+                                "projects",
+                                updateAtIndex(formData.projects, idx, {
+                                  techStack: e.target.value
+                                    .split(",")
+                                    .map((t) => t.trim())
+                                    .filter(Boolean),
+                                })
+                              )
+                            }
+                          />
+                          {p.techStack && p.techStack.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {p.techStack.map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-mono"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label>Project Description (Rich Text)</Label>
+                      <RichTextEditor
+                        value={p.description}
+                        onChange={(val) =>
                           updateField(
                             "projects",
-                            removeById(formData.projects, p.id),
+                            updateAtIndex(formData.projects, idx, { description: val })
+                          )
+                        }
+                        placeholder="Highlight the problem, architecture, and impact..."
+                        height={140}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ════════ RESEARCH TAB ════════ */}
+          {activeTab === "research" && (
+            <div className="space-y-10">
+              {/* Research Interests */}
+              <div className="space-y-5">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                  <div>
+                    <h2 className="font-display text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+                      <FlaskConical size={22} className="text-indigo-600" /> Research Interests
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Core academic &amp; technical domains you are actively exploring.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateField("researchInterests", [
+                        {
+                          id: uid(),
+                          title: "",
+                          description: "",
+                          tags: [],
+                        } as ResearchInterest,
+                        ...(formData.researchInterests || []),
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 bg-indigo-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl hover:bg-indigo-700"
+                  >
+                    <Plus size={15} /> Add Interest
+                  </button>
+                </div>
+
+                <div className="grid md:grid-cols-2 gap-4">
+                  {(formData.researchInterests || []).map((ri, idx) => (
+                    <div
+                      key={ri.id}
+                      className="p-5 border border-slate-200 rounded-2xl bg-slate-50/40 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                        <input
+                          className="font-display font-bold text-base bg-transparent outline-none flex-1 text-slate-900"
+                          placeholder="e.g. Computer Vision & Medical AI"
+                          value={ri.title}
+                          onChange={(e) =>
+                            updateField(
+                              "researchInterests",
+                              updateAtIndex(formData.researchInterests || [], idx, {
+                                title: e.target.value,
+                              })
+                            )
+                          }
+                        />
+                        <div className="flex items-center gap-1">
+                          <OrderBtns
+                            index={idx}
+                            length={(formData.researchInterests || []).length}
+                            onMove={(dir) =>
+                              updateField(
+                                "researchInterests",
+                                moveItem(formData.researchInterests || [], idx, dir)
+                              )
+                            }
+                          />
+                          <DeleteBtn
+                            onClick={() =>
+                              updateField(
+                                "researchInterests",
+                                removeById(formData.researchInterests || [], ri.id)
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
+                      <TextArea
+                        rows={2}
+                        placeholder="Short description of what you explore in this area..."
+                        value={ri.description}
+                        onChange={(e) =>
+                          updateField(
+                            "researchInterests",
+                            updateAtIndex(formData.researchInterests || [], idx, {
+                              description: e.target.value,
+                            })
                           )
                         }
                       />
+                      <div className="space-y-1">
+                        <Label>Keywords (comma-separated)</Label>
+                        <Input
+                          placeholder="e.g. Transformers, Segmentation, XAI"
+                          value={(ri.tags || []).join(", ")}
+                          onChange={(e) =>
+                            updateField(
+                              "researchInterests",
+                              updateAtIndex(formData.researchInterests || [], idx, {
+                                tags: e.target.value
+                                  .split(",")
+                                  .map((t) => t.trim())
+                                  .filter(Boolean),
+                              })
+                            )
+                          }
+                        />
+                      </div>
                     </div>
-                    <div className="grid md:grid-cols-2 gap-4">
-                      <div className="space-y-1">
-                        <Label>Image URL</Label>
-                        <Input
-                          className="bg-slate-50"
-                          value={p.imageUrl}
+                  ))}
+                </div>
+              </div>
+
+              {/* Research Papers & Ongoing Works */}
+              <div className="space-y-5 pt-8 border-t border-slate-200">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                  <div>
+                    <h2 className="font-display text-2xl font-bold text-slate-900">
+                      Research Works &amp; Publications
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Add published papers, preprints, thesis, or ongoing research with figures &amp; citation details.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateField("researchPapers", [
+                        {
+                          id: uid(),
+                          title: "New Research Paper / Work",
+                          authors: formData.name || "",
+                          venue: "",
+                          year: String(new Date().getFullYear()),
+                          status: "Ongoing",
+                          abstract: "",
+                          paperUrl: "",
+                          codeUrl: "",
+                          doi: "",
+                          imageUrl: "",
+                          tags: [],
+                          featured: false,
+                        } as ResearchPaper,
+                        ...(formData.researchPapers || []),
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 bg-indigo-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl hover:bg-indigo-700"
+                  >
+                    <Plus size={15} /> Add Research Work
+                  </button>
+                </div>
+
+                <div className="space-y-6">
+                  {(formData.researchPapers || []).map((paper, idx) => (
+                    <div
+                      key={paper.id}
+                      className={`p-5 sm:p-6 border rounded-2xl space-y-5 ${
+                        paper.featured
+                          ? "border-indigo-300 bg-indigo-50/25"
+                          : "border-slate-200 bg-slate-50/40"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/80">
+                        <input
+                          className="font-display font-bold text-lg bg-transparent outline-none flex-1 min-w-[200px] text-slate-900"
+                          placeholder="Paper / Thesis / Research Title"
+                          value={paper.title}
                           onChange={(e) =>
                             updateField(
-                              "projects",
-                              updateAtIndex(formData.projects, idx, {
-                                imageUrl: e.target.value,
-                              }),
+                              "researchPapers",
+                              updateAtIndex(formData.researchPapers || [], idx, {
+                                title: e.target.value,
+                              })
+                            )
+                          }
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateField(
+                                "researchPapers",
+                                updateAtIndex(formData.researchPapers || [], idx, {
+                                  featured: !paper.featured,
+                                })
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-bold ${
+                              paper.featured
+                                ? "bg-amber-100 text-amber-700 border border-amber-200"
+                                : "bg-white text-slate-500 border border-slate-200"
+                            }`}
+                          >
+                            <Star
+                              size={12}
+                              className={paper.featured ? "fill-amber-500 text-amber-500" : ""}
+                            />
+                            {paper.featured ? "Featured" : "Feature"}
+                          </button>
+                          <OrderBtns
+                            index={idx}
+                            length={(formData.researchPapers || []).length}
+                            onMove={(dir) =>
+                              updateField(
+                                "researchPapers",
+                                moveItem(formData.researchPapers || [], idx, dir)
+                              )
+                            }
+                          />
+                          <DeleteBtn
+                            onClick={() =>
+                              updateField(
+                                "researchPapers",
+                                removeById(formData.researchPapers || [], paper.id)
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid lg:grid-cols-12 gap-5">
+                        <div className="lg:col-span-5">
+                          <ImageUploadField
+                            label="Cover / Figure / Architecture Image"
+                            value={paper.imageUrl || ""}
+                            onChange={(url) =>
+                              updateField(
+                                "researchPapers",
+                                updateAtIndex(formData.researchPapers || [], idx, {
+                                  imageUrl: url,
+                                })
+                              )
+                            }
+                            filenameHint={`research-${paper.title || idx + 1}`}
+                            aspect="video"
+                            helperText="Optional diagram, result chart, or cover"
+                          />
+                        </div>
+
+                        <div className="lg:col-span-7 grid sm:grid-cols-2 gap-4 content-start">
+                          <div className="sm:col-span-2 space-y-1.5">
+                            <Label>Authors</Label>
+                            <Input
+                              placeholder="e.g. Arnob Dey, Dr. Jane Doe"
+                              value={paper.authors}
+                              onChange={(e) =>
+                                updateField(
+                                  "researchPapers",
+                                  updateAtIndex(formData.researchPapers || [], idx, {
+                                    authors: e.target.value,
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>Venue / Journal / Conference</Label>
+                            <Input
+                              placeholder="e.g. IEEE Access / arXiv / Thesis"
+                              value={paper.venue}
+                              onChange={(e) =>
+                                updateField(
+                                  "researchPapers",
+                                  updateAtIndex(formData.researchPapers || [], idx, {
+                                    venue: e.target.value,
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-3">
+                            <div className="space-y-1.5">
+                              <Label>Year</Label>
+                              <Input
+                                placeholder="2025"
+                                value={paper.year}
+                                onChange={(e) =>
+                                  updateField(
+                                    "researchPapers",
+                                    updateAtIndex(formData.researchPapers || [], idx, {
+                                      year: e.target.value,
+                                    })
+                                  )
+                                }
+                              />
+                            </div>
+                            <div className="space-y-1.5">
+                              <Label>Status</Label>
+                              <select
+                                className="w-full border border-slate-200 px-3 py-3 rounded-xl bg-white text-xs font-semibold outline-none focus:border-indigo-400"
+                                value={paper.status}
+                                onChange={(e) =>
+                                  updateField(
+                                    "researchPapers",
+                                    updateAtIndex(formData.researchPapers || [], idx, {
+                                      status: e.target.value as ResearchStatus,
+                                    })
+                                  )
+                                }
+                              >
+                                <option value="Published">Published</option>
+                                <option value="Under Review">Under Review</option>
+                                <option value="Preprint">Preprint</option>
+                                <option value="Ongoing">Ongoing</option>
+                                <option value="Thesis">Thesis</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>Paper / PDF URL</Label>
+                            <Input
+                              placeholder="https://arxiv.org/abs/..."
+                              value={paper.paperUrl || ""}
+                              onChange={(e) =>
+                                updateField(
+                                  "researchPapers",
+                                  updateAtIndex(formData.researchPapers || [], idx, {
+                                    paperUrl: e.target.value,
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>Code / Dataset URL</Label>
+                            <Input
+                              placeholder="https://github.com/..."
+                              value={paper.codeUrl || ""}
+                              onChange={(e) =>
+                                updateField(
+                                  "researchPapers",
+                                  updateAtIndex(formData.researchPapers || [], idx, {
+                                    codeUrl: e.target.value,
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>DOI (Optional)</Label>
+                            <Input
+                              placeholder="10.1109/..."
+                              value={paper.doi || ""}
+                              onChange={(e) =>
+                                updateField(
+                                  "researchPapers",
+                                  updateAtIndex(formData.researchPapers || [], idx, {
+                                    doi: e.target.value,
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>Tags (comma-separated)</Label>
+                            <Input
+                              placeholder="e.g. NLP, LLM, Healthcare"
+                              value={(paper.tags || []).join(", ")}
+                              onChange={(e) =>
+                                updateField(
+                                  "researchPapers",
+                                  updateAtIndex(formData.researchPapers || [], idx, {
+                                    tags: e.target.value
+                                      .split(",")
+                                      .map((t) => t.trim())
+                                      .filter(Boolean),
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label>Abstract / Summary (Rich Text)</Label>
+                        <RichTextEditor
+                          value={paper.abstract}
+                          onChange={(val) =>
+                            updateField(
+                              "researchPapers",
+                              updateAtIndex(formData.researchPapers || [], idx, {
+                                abstract: val,
+                              })
+                            )
+                          }
+                          placeholder="Write the problem statement, methodology, and key findings..."
+                          height={140}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ════════ CERTIFICATIONS TAB ════════ */}
+          {activeTab === "certs" && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-slate-900">
+                    Certifications
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Upload your certificate images directly (no need to paste URLs manually!).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateField("certifications", [
+                      {
+                        id: uid(),
+                        title: "",
+                        issuer: "",
+                        date: "",
+                        imageUrl: "",
+                        link: "",
+                      } as Certification,
+                      ...formData.certifications,
+                    ])
+                  }
+                  className="inline-flex items-center gap-2 bg-indigo-600 text-white text-xs font-bold px-5 py-3 rounded-xl hover:bg-indigo-700 shadow-md"
+                >
+                  <Plus size={16} /> Add Certificate
+                </button>
+              </div>
+
+              <div className="grid gap-5">
+                {formData.certifications.map((cert, idx) => (
+                  <div
+                    key={cert.id}
+                    className="p-5 sm:p-6 border border-slate-200 rounded-2xl bg-slate-50/40 space-y-4"
+                  >
+                    <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200/80">
+                      <input
+                        className="font-display font-bold text-lg bg-transparent outline-none flex-1 text-slate-900"
+                        placeholder="Certificate Title (e.g. AWS Solutions Architect)"
+                        value={cert.title}
+                        onChange={(e) =>
+                          updateField(
+                            "certifications",
+                            updateAtIndex(formData.certifications, idx, {
+                              title: e.target.value,
+                            })
+                          )
+                        }
+                      />
+                      <div className="flex items-center gap-1">
+                        <OrderBtns
+                          index={idx}
+                          length={formData.certifications.length}
+                          onMove={(dir) =>
+                            updateField(
+                              "certifications",
+                              moveItem(formData.certifications, idx, dir)
+                            )
+                          }
+                        />
+                        <DeleteBtn
+                          onClick={() =>
+                            updateField(
+                              "certifications",
+                              removeById(formData.certifications, cert.id)
                             )
                           }
                         />
                       </div>
-                      <div className="space-y-1">
-                        <Label>Project Link</Label>
-                        <Input
-                          className="bg-slate-50"
-                          value={p.link}
-                          onChange={(e) =>
+                    </div>
+
+                    <div className="grid md:grid-cols-12 gap-5 items-start">
+                      <div className="md:col-span-5">
+                        <ImageUploadField
+                          label="Certificate Image"
+                          value={cert.imageUrl}
+                          onChange={(url) =>
                             updateField(
-                              "projects",
-                              updateAtIndex(formData.projects, idx, {
-                                link: e.target.value,
-                              }),
+                              "certifications",
+                              updateAtIndex(formData.certifications, idx, {
+                                imageUrl: url,
+                              })
                             )
                           }
+                          filenameHint={`cert-${cert.title || idx + 1}`}
+                          aspect="video"
+                          helperText="Upload badge or full certificate image"
                         />
                       </div>
-                      <div className="space-y-1">
-                        <Label>Video URL</Label>
-                        <Input
-                          className="bg-slate-50"
-                          value={p.videoUrl || ""}
-                          onChange={(e) =>
-                            updateField(
-                              "projects",
-                              updateAtIndex(formData.projects, idx, {
-                                videoUrl: e.target.value,
-                              }),
-                            )
-                          }
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label>Category</Label>
-                        <select
-                          className="w-full border p-3 md:p-4 rounded-2xl bg-slate-50 outline-none"
-                          value={p.category}
-                          onChange={(e) =>
-                            updateField(
-                              "projects",
-                              updateAtIndex(formData.projects, idx, {
-                                category: e.target.value as Project["category"],
-                              }),
-                            )
-                          }
-                        >
-                          <option value="web">Web</option>
-                          <option value="mobile">Mobile</option>
-                          <option value="ai">AI</option>
-                        </select>
-                      </div>
-                      <div className="md:col-span-2 space-y-1">
-                        <Label>Description</Label>
-                        <TextArea
-                          rows={4}
-                          className="bg-slate-50"
-                          value={p.description}
-                          onChange={(e) =>
-                            updateField(
-                              "projects",
-                              updateAtIndex(formData.projects, idx, {
-                                description: e.target.value,
-                              }),
-                            )
-                          }
-                        />
+
+                      <div className="md:col-span-7 space-y-4">
+                        <div className="grid sm:grid-cols-2 gap-4">
+                          <div className="space-y-1.5">
+                            <Label>Issuer / Organization</Label>
+                            <Input
+                              placeholder="e.g. Google, Coursera, AWS"
+                              value={cert.issuer}
+                              onChange={(e) =>
+                                updateField(
+                                  "certifications",
+                                  updateAtIndex(formData.certifications, idx, {
+                                    issuer: e.target.value,
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>Issue Date</Label>
+                            <Input
+                              placeholder="e.g. Jan 2025"
+                              value={cert.date}
+                              onChange={(e) =>
+                                updateField(
+                                  "certifications",
+                                  updateAtIndex(formData.certifications, idx, {
+                                    date: e.target.value,
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Verification URL (Optional)</Label>
+                          <Input
+                            placeholder="https://coursera.org/verify/..."
+                            value={cert.link}
+                            onChange={(e) =>
+                              updateField(
+                                "certifications",
+                                updateAtIndex(formData.certifications, idx, {
+                                  link: e.target.value,
+                                })
+                              )
+                            }
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1015,17 +1627,23 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
 
           {/* ════════ BLOGS TAB ════════ */}
           {activeTab === "blogs" && (
-            <div className="space-y-8">
+            <div className="space-y-6">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <h2 className="text-2xl md:text-3xl font-bold">Blog Posts</h2>
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-slate-900">
+                    Technical Writings
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Upload cover images and write rich summaries for your articles.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
                     updateField("blogs", [
-                      ...formData.blogs,
                       {
                         id: uid(),
-                        title: "New Blog Post",
+                        title: "New Article",
                         excerpt: "",
                         imageUrl: "",
                         date: new Date().toLocaleDateString("en-US", {
@@ -1035,101 +1653,103 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                         }),
                         link: "",
                       } as Blog,
+                      ...formData.blogs,
                     ])
                   }
-                  className="flex items-center gap-2 text-indigo-600 font-bold bg-indigo-50 px-5 py-3 rounded-2xl w-full sm:w-auto justify-center"
+                  className="inline-flex items-center gap-2 bg-indigo-600 text-white text-xs font-bold px-5 py-3 rounded-xl hover:bg-indigo-700 shadow-md"
                 >
-                  <Plus size={20} /> New Post
+                  <Plus size={16} /> New Article
                 </button>
               </div>
-              <div className="grid gap-8">
+
+              <div className="space-y-6">
                 {formData.blogs.map((b, idx) => (
                   <div
                     key={b.id}
-                    className="p-6 md:p-8 border rounded-[2rem] bg-white space-y-6"
+                    className="p-5 sm:p-6 border border-slate-200 rounded-2xl bg-slate-50/40 space-y-5"
                   >
-                    <div className="flex justify-between items-center">
+                    <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200/80">
                       <input
-                        className="font-bold text-xl bg-transparent border-b outline-none w-2/3 focus:border-indigo-600"
+                        className="font-display font-bold text-lg bg-transparent outline-none flex-1 text-slate-900"
                         value={b.title}
+                        placeholder="Article Title"
                         onChange={(e) =>
                           updateField(
                             "blogs",
-                            updateAtIndex(formData.blogs, idx, {
-                              title: e.target.value,
-                            }),
+                            updateAtIndex(formData.blogs, idx, { title: e.target.value })
                           )
                         }
                       />
-                      <DeleteBtn
-                        onClick={() =>
-                          updateField("blogs", removeById(formData.blogs, b.id))
-                        }
-                      />
+                      <div className="flex items-center gap-1">
+                        <OrderBtns
+                          index={idx}
+                          length={formData.blogs.length}
+                          onMove={(dir) => updateField("blogs", moveItem(formData.blogs, idx, dir))}
+                        />
+                        <DeleteBtn
+                          onClick={() => updateField("blogs", removeById(formData.blogs, b.id))}
+                        />
+                      </div>
                     </div>
-                    <div className="grid md:grid-cols-2 gap-4">
-                      <div className="space-y-1">
-                        <Label>Cover Image URL</Label>
-                        <Input
-                          className="bg-slate-50"
+
+                    <div className="grid md:grid-cols-12 gap-5 items-start">
+                      <div className="md:col-span-5">
+                        <ImageUploadField
+                          label="Cover Image"
                           value={b.imageUrl}
-                          onChange={(e) =>
+                          onChange={(url) =>
                             updateField(
                               "blogs",
-                              updateAtIndex(formData.blogs, idx, {
-                                imageUrl: e.target.value,
-                              }),
+                              updateAtIndex(formData.blogs, idx, { imageUrl: url })
                             )
                           }
+                          filenameHint={`blog-${b.title || idx + 1}`}
+                          aspect="video"
                         />
                       </div>
-                      <div className="space-y-1">
-                        <Label>Date</Label>
-                        <Input
-                          className="bg-slate-50"
-                          value={b.date}
-                          onChange={(e) =>
-                            updateField(
-                              "blogs",
-                              updateAtIndex(formData.blogs, idx, {
-                                date: e.target.value,
-                              }),
-                            )
-                          }
-                        />
+                      <div className="md:col-span-7 space-y-4">
+                        <div className="space-y-1.5">
+                          <Label>Publish Date</Label>
+                          <Input
+                            value={b.date}
+                            placeholder="e.g. Mar 2025"
+                            onChange={(e) =>
+                              updateField(
+                                "blogs",
+                                updateAtIndex(formData.blogs, idx, { date: e.target.value })
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Article Link (Medium / Dev.to / Hashnode)</Label>
+                          <Input
+                            value={b.link || ""}
+                            placeholder="https://medium.com/..."
+                            onChange={(e) =>
+                              updateField(
+                                "blogs",
+                                updateAtIndex(formData.blogs, idx, { link: e.target.value })
+                              )
+                            }
+                          />
+                        </div>
                       </div>
-                      <div className="md:col-span-2 space-y-1">
-                        <Label>Blog Link (external)</Label>
-                        <Input
-                          className="bg-slate-50"
-                          value={b.link || ""}
-                          placeholder="https://medium.com/..."
-                          onChange={(e) =>
-                            updateField(
-                              "blogs",
-                              updateAtIndex(formData.blogs, idx, {
-                                link: e.target.value,
-                              }),
-                            )
-                          }
-                        />
-                      </div>
-                      <div className="md:col-span-2 space-y-1">
-                        <Label>Excerpt / Summary</Label>
-                        <TextArea
-                          rows={4}
-                          className="bg-slate-50"
-                          value={b.excerpt}
-                          onChange={(e) =>
-                            updateField(
-                              "blogs",
-                              updateAtIndex(formData.blogs, idx, {
-                                excerpt: e.target.value,
-                              }),
-                            )
-                          }
-                        />
-                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label>Excerpt / Summary (Rich Text)</Label>
+                      <RichTextEditor
+                        value={b.excerpt}
+                        onChange={(val) =>
+                          updateField(
+                            "blogs",
+                            updateAtIndex(formData.blogs, idx, { excerpt: val })
+                          )
+                        }
+                        placeholder="Short summary of the article..."
+                        height={130}
+                      />
                     </div>
                   </div>
                 ))}
@@ -1137,125 +1757,241 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
             </div>
           )}
 
-          {/* ════════ CERTIFICATIONS TAB ════════ */}
-          {activeTab === "certs" && (
-            <div className="space-y-8">
+          {/* ════════ TECH STACKS TAB ════════ */}
+          {activeTab === "stacks" && (
+            <div className="space-y-6">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <h2 className="text-2xl md:text-3xl font-bold">
-                  Certifications
-                </h2>
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-slate-900">Tech Stacks</h2>
+                  <p className="text-xs text-slate-500">
+                    Choose dot colors and categories so visitors can filter your skills on the home page.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
-                    updateField("certifications", [
-                      ...formData.certifications,
+                    updateField("skills", [
+                      ...formData.skills,
                       {
                         id: uid(),
-                        title: "",
-                        issuer: "",
-                        date: "",
-                        imageUrl: "",
-                        link: "",
-                      } as Certification,
+                        name: "",
+                        icon: "bg-indigo-500",
+                        category: "Frontend",
+                        docUrl: "",
+                      } as Skill,
                     ])
                   }
-                  className="flex items-center gap-2 text-indigo-600 font-bold bg-indigo-50 px-5 py-3 rounded-2xl w-full sm:w-auto justify-center"
+                  className="inline-flex items-center gap-2 bg-indigo-600 text-white text-xs font-bold px-5 py-3 rounded-xl hover:bg-indigo-700 shadow-md"
                 >
-                  <Plus size={20} /> New Cert
+                  <Plus size={16} /> Add Skill
                 </button>
               </div>
-              <div className="grid gap-6">
-                {formData.certifications.map((cert, idx) => (
+
+              <datalist id="skill-categories">
+                {SKILL_CATEGORIES.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+
+              <div className="grid gap-3.5">
+                {formData.skills.map((s, idx) => (
                   <div
-                    key={cert.id}
-                    className="p-6 border rounded-[2rem] bg-white space-y-4"
+                    key={s.id}
+                    className="p-4 border border-slate-200 rounded-2xl bg-slate-50/40 space-y-3"
                   >
-                    <div className="flex justify-between items-center">
-                      <input
-                        className="font-bold text-xl bg-transparent border-b outline-none w-full mr-4 focus:border-indigo-600"
-                        placeholder="Certificate Title"
-                        value={cert.title}
+                    <div className="grid md:grid-cols-12 gap-3 items-center">
+                      <div className="md:col-span-3 space-y-1">
+                        <Label>Skill Name</Label>
+                        <Input
+                          value={s.name}
+                          placeholder="e.g. Next.js"
+                          onChange={(e) =>
+                            updateField(
+                              "skills",
+                              updateAtIndex(formData.skills, idx, { name: e.target.value })
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="md:col-span-3 space-y-1">
+                        <Label>Category</Label>
+                        <Input
+                          list="skill-categories"
+                          value={s.category || ""}
+                          placeholder="e.g. Frontend"
+                          onChange={(e) =>
+                            updateField(
+                              "skills",
+                              updateAtIndex(formData.skills, idx, { category: e.target.value })
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="md:col-span-4 space-y-1">
+                        <Label>Documentation URL</Label>
+                        <Input
+                          value={s.docUrl}
+                          placeholder="https://nextjs.org/docs"
+                          onChange={(e) =>
+                            updateField(
+                              "skills",
+                              updateAtIndex(formData.skills, idx, { docUrl: e.target.value })
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="md:col-span-2 flex items-end justify-end gap-1 pt-4">
+                        <OrderBtns
+                          index={idx}
+                          length={formData.skills.length}
+                          onMove={(dir) => updateField("skills", moveItem(formData.skills, idx, dir))}
+                        />
+                        <DeleteBtn
+                          onClick={() => updateField("skills", removeById(formData.skills, s.id))}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Color Swatches */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mr-1">
+                        Accent Dot:
+                      </span>
+                      {SKILL_COLORS.map((c) => (
+                        <button
+                          key={c.value}
+                          type="button"
+                          onClick={() =>
+                            updateField(
+                              "skills",
+                              updateAtIndex(formData.skills, idx, { icon: c.value })
+                            )
+                          }
+                          title={c.label}
+                          className={`w-5 h-5 rounded-full ${c.value} transition-transform ${
+                            s.icon === c.value
+                              ? "scale-125 ring-2 ring-offset-2 ring-indigo-500"
+                              : "opacity-65 hover:opacity-100"
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ════════ CONTACT TAB ════════ */}
+          {activeTab === "contact" && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-slate-900">
+                    Contact Details
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Add, edit, reorder, or remove the contact cards shown on your portfolio.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateField("contactDetails", [
+                      ...formData.contactDetails,
+                      { id: uid(), icon: "mail", label: "Email", value: "" } as ContactDetail,
+                    ])
+                  }
+                  className="inline-flex items-center gap-2 bg-indigo-600 text-white text-xs font-bold px-5 py-3 rounded-xl hover:bg-indigo-700 shadow-md"
+                >
+                  <Plus size={16} /> Add Contact
+                </button>
+              </div>
+
+              <div className="grid gap-4">
+                {formData.contactDetails.map((detail, idx) => (
+                  <div
+                    key={detail.id}
+                    className="p-4 sm:p-5 border border-slate-200 rounded-2xl bg-slate-50/40 grid md:grid-cols-12 gap-4 items-end"
+                  >
+                    <div className="md:col-span-3 space-y-1.5">
+                      <Label>Icon Type</Label>
+                      <select
+                        className="w-full border border-slate-200 px-3.5 py-3 rounded-xl bg-white text-sm outline-none focus:border-indigo-400"
+                        value={detail.icon}
                         onChange={(e) =>
                           updateField(
-                            "certifications",
-                            updateAtIndex(formData.certifications, idx, {
-                              title: e.target.value,
-                            }),
+                            "contactDetails",
+                            updateAtIndex(formData.contactDetails, idx, {
+                              icon: e.target.value as ContactDetail["icon"],
+                            })
+                          )
+                        }
+                      >
+                        <option value="mail">Email</option>
+                        <option value="phone">Phone</option>
+                        <option value="map-pin">Location</option>
+                        <option value="globe">Website</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-3 space-y-1.5">
+                      <Label>Label</Label>
+                      <Input
+                        value={detail.label}
+                        placeholder="e.g. Email"
+                        onChange={(e) =>
+                          updateField(
+                            "contactDetails",
+                            updateAtIndex(formData.contactDetails, idx, { label: e.target.value })
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="md:col-span-4 space-y-1.5">
+                      <Label>Value</Label>
+                      <div className="relative">
+                        <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
+                          {detail.icon === "phone" ? (
+                            <Phone size={14} />
+                          ) : detail.icon === "map-pin" ? (
+                            <MapPin size={14} />
+                          ) : detail.icon === "globe" ? (
+                            <Globe size={14} />
+                          ) : (
+                            <Mail size={14} />
+                          )}
+                        </span>
+                        <Input
+                          className="!pl-9 font-semibold"
+                          value={detail.value}
+                          onChange={(e) =>
+                            updateField(
+                              "contactDetails",
+                              updateAtIndex(formData.contactDetails, idx, { value: e.target.value })
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="md:col-span-2 flex justify-end gap-1">
+                      <OrderBtns
+                        index={idx}
+                        length={formData.contactDetails.length}
+                        onMove={(dir) =>
+                          updateField(
+                            "contactDetails",
+                            moveItem(formData.contactDetails, idx, dir)
                           )
                         }
                       />
                       <DeleteBtn
                         onClick={() =>
                           updateField(
-                            "certifications",
-                            removeById(formData.certifications, cert.id),
+                            "contactDetails",
+                            removeById(formData.contactDetails, detail.id)
                           )
                         }
                       />
-                    </div>
-                    <div className="grid md:grid-cols-2 gap-4">
-                      <div className="space-y-1">
-                        <Label>Issuer</Label>
-                        <Input
-                          className="bg-slate-50"
-                          placeholder="e.g. Google"
-                          value={cert.issuer}
-                          onChange={(e) =>
-                            updateField(
-                              "certifications",
-                              updateAtIndex(formData.certifications, idx, {
-                                issuer: e.target.value,
-                              }),
-                            )
-                          }
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label>Date</Label>
-                        <Input
-                          className="bg-slate-50"
-                          placeholder="e.g. Jan 2025"
-                          value={cert.date}
-                          onChange={(e) =>
-                            updateField(
-                              "certifications",
-                              updateAtIndex(formData.certifications, idx, {
-                                date: e.target.value,
-                              }),
-                            )
-                          }
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label>Image URL</Label>
-                        <Input
-                          className="bg-slate-50"
-                          value={cert.imageUrl}
-                          onChange={(e) =>
-                            updateField(
-                              "certifications",
-                              updateAtIndex(formData.certifications, idx, {
-                                imageUrl: e.target.value,
-                              }),
-                            )
-                          }
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label>Verification Link</Label>
-                        <Input
-                          className="bg-slate-50"
-                          value={cert.link}
-                          onChange={(e) =>
-                            updateField(
-                              "certifications",
-                              updateAtIndex(formData.certifications, idx, {
-                                link: e.target.value,
-                              }),
-                            )
-                          }
-                        />
-                      </div>
                     </div>
                   </div>
                 ))}
@@ -1265,18 +2001,17 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
 
           {/* ════════ EXPERIENCE & EDUCATION TAB ════════ */}
           {activeTab === "exp" && (
-            <div className="space-y-12">
+            <div className="space-y-10">
               {/* Experience */}
-              <div className="space-y-6">
-                <div className="flex justify-between items-center">
-                  <h2 className="text-2xl font-bold flex items-center gap-3">
-                    <Briefcase className="text-indigo-600" /> Experience
+              <div className="space-y-5">
+                <div className="flex justify-between items-center gap-4">
+                  <h2 className="font-display text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+                    <Briefcase className="text-indigo-600" size={22} /> Experience
                   </h2>
                   <button
                     type="button"
                     onClick={() =>
                       updateField("experiences", [
-                        ...formData.experiences,
                         {
                           id: uid(),
                           role: "",
@@ -1284,96 +2019,86 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                           duration: "",
                           description: "",
                         } as Experience,
+                        ...formData.experiences,
                       ])
                     }
-                    className="text-indigo-600 font-bold bg-indigo-50 px-4 py-2 rounded-xl"
+                    className="inline-flex items-center gap-1.5 bg-indigo-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl hover:bg-indigo-700"
                   >
-                    + Add Exp
+                    <Plus size={15} /> Add Experience
                   </button>
                 </div>
                 {formData.experiences.map((exp, idx) => (
                   <div
                     key={exp.id}
-                    className="p-6 border rounded-[2rem] bg-white space-y-4"
+                    className="p-5 sm:p-6 border border-slate-200 rounded-2xl bg-slate-50/40 space-y-4"
                   >
-                    <div className="flex justify-between items-center">
+                    <div className="flex justify-between items-center gap-3 pb-3 border-b border-slate-200/80">
                       <input
-                        className="font-bold text-lg border-b outline-none w-2/3 focus:border-indigo-600"
+                        className="font-display font-bold text-lg bg-transparent outline-none flex-1 text-slate-900"
                         placeholder="Job Title / Role"
                         value={exp.role}
                         onChange={(e) =>
                           updateField(
                             "experiences",
-                            updateAtIndex(formData.experiences, idx, {
-                              role: e.target.value,
-                            }),
+                            updateAtIndex(formData.experiences, idx, { role: e.target.value })
                           )
                         }
                       />
-                      <DeleteBtn
-                        onClick={() =>
-                          updateField(
-                            "experiences",
-                            removeById(formData.experiences, exp.id),
-                          )
-                        }
-                      />
+                      <div className="flex items-center gap-1">
+                        <OrderBtns
+                          index={idx}
+                          length={formData.experiences.length}
+                          onMove={(dir) =>
+                            updateField("experiences", moveItem(formData.experiences, idx, dir))
+                          }
+                        />
+                        <DeleteBtn
+                          onClick={() =>
+                            updateField("experiences", removeById(formData.experiences, exp.id))
+                          }
+                        />
+                      </div>
                     </div>
                     <div className="grid md:grid-cols-2 gap-4">
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <Label>Company</Label>
                         <Input
-                          className="bg-slate-50"
-                          placeholder="e.g. Google"
+                          placeholder="e.g. Acme Labs"
                           value={exp.company}
                           onChange={(e) =>
                             updateField(
                               "experiences",
-                              updateAtIndex(formData.experiences, idx, {
-                                company: e.target.value,
-                              }),
+                              updateAtIndex(formData.experiences, idx, { company: e.target.value })
                             )
                           }
                         />
                       </div>
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <Label>Duration</Label>
                         <Input
-                          className="bg-slate-50"
                           placeholder="e.g. Jan 2023 – Present"
                           value={exp.duration}
                           onChange={(e) =>
                             updateField(
                               "experiences",
-                              updateAtIndex(formData.experiences, idx, {
-                                duration: e.target.value,
-                              }),
+                              updateAtIndex(formData.experiences, idx, { duration: e.target.value })
                             )
                           }
                         />
                       </div>
                     </div>
-
-                    {/* ═══ RICH TEXT EDITOR FOR DESCRIPTION ═══ */}
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <Label>Description (Rich Text)</Label>
-                      <p className="text-xs text-slate-400 mb-2">
-                        Use bold, bullets, links, etc. to format your experience
-                        description. It will display exactly as you write it on
-                        the homepage.
-                      </p>
                       <RichTextEditor
                         value={exp.description}
-                        onChange={(newContent) =>
+                        onChange={(val) =>
                           updateField(
                             "experiences",
-                            updateAtIndex(formData.experiences, idx, {
-                              description: newContent,
-                            }),
+                            updateAtIndex(formData.experiences, idx, { description: val })
                           )
                         }
-                        placeholder="Describe your role, responsibilities, and achievements..."
-                        height={200}
+                        placeholder="Describe your role, impact, and key achievements..."
+                        height={160}
                       />
                     </div>
                   </div>
@@ -1381,16 +2106,15 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
               </div>
 
               {/* Education */}
-              <div className="space-y-6 pt-8 border-t border-slate-100">
-                <div className="flex justify-between items-center">
-                  <h2 className="text-2xl font-bold flex items-center gap-3">
-                    <GraduationCap className="text-indigo-600" /> Education
+              <div className="space-y-5 pt-8 border-t border-slate-200">
+                <div className="flex justify-between items-center gap-4">
+                  <h2 className="font-display text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+                    <GraduationCap className="text-indigo-600" size={22} /> Education
                   </h2>
                   <button
                     type="button"
                     onClick={() =>
                       updateField("education", [
-                        ...formData.education,
                         {
                           id: uid(),
                           degree: "",
@@ -1398,89 +2122,101 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                           year: "",
                           achievements: [],
                         } as Education,
+                        ...formData.education,
                       ])
                     }
-                    className="text-indigo-600 font-bold bg-indigo-50 px-4 py-2 rounded-xl"
+                    className="inline-flex items-center gap-1.5 bg-indigo-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl hover:bg-indigo-700"
                   >
-                    + Add Edu
+                    <Plus size={15} /> Add Education
                   </button>
                 </div>
                 {formData.education.map((edu, idx) => (
                   <div
                     key={edu.id}
-                    className="p-6 border rounded-[2rem] bg-white space-y-4"
+                    className="p-5 sm:p-6 border border-slate-200 rounded-2xl bg-slate-50/40 space-y-4"
                   >
-                    <div className="flex justify-between items-center">
+                    <div className="flex justify-between items-center gap-3 pb-3 border-b border-slate-200/80">
                       <input
-                        className="font-bold text-lg border-b outline-none w-2/3 focus:border-indigo-600"
+                        className="font-display font-bold text-lg bg-transparent outline-none flex-1 text-slate-900"
                         placeholder="Degree / Program"
                         value={edu.degree}
                         onChange={(e) =>
                           updateField(
                             "education",
-                            updateAtIndex(formData.education, idx, {
-                              degree: e.target.value,
-                            }),
+                            updateAtIndex(formData.education, idx, { degree: e.target.value })
                           )
                         }
                       />
-                      <DeleteBtn
-                        onClick={() =>
-                          updateField(
-                            "education",
-                            removeById(formData.education, edu.id),
-                          )
-                        }
-                      />
+                      <div className="flex items-center gap-1">
+                        <OrderBtns
+                          index={idx}
+                          length={formData.education.length}
+                          onMove={(dir) =>
+                            updateField("education", moveItem(formData.education, idx, dir))
+                          }
+                        />
+                        <DeleteBtn
+                          onClick={() =>
+                            updateField("education", removeById(formData.education, edu.id))
+                          }
+                        />
+                      </div>
                     </div>
-                    <div className="grid md:grid-cols-2 gap-4">
-                      <div className="space-y-1">
+                    <div className="grid md:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
                         <Label>School / University</Label>
                         <Input
-                          className="bg-slate-50"
-                          placeholder="e.g. MIT"
+                          placeholder="e.g. BRAC University"
                           value={edu.school}
                           onChange={(e) =>
                             updateField(
                               "education",
-                              updateAtIndex(formData.education, idx, {
-                                school: e.target.value,
-                              }),
+                              updateAtIndex(formData.education, idx, { school: e.target.value })
                             )
                           }
                         />
                       </div>
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <Label>Year</Label>
                         <Input
-                          className="bg-slate-50"
                           placeholder="e.g. 2020 – 2024"
                           value={edu.year}
                           onChange={(e) =>
                             updateField(
                               "education",
-                              updateAtIndex(formData.education, idx, {
-                                year: e.target.value,
-                              }),
+                              updateAtIndex(formData.education, idx, { year: e.target.value })
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label>CGPA / Grade / Honors</Label>
+                        <Input
+                          placeholder="e.g. 3.85 / 4.00 • Dean's List"
+                          value={edu.gpa || ""}
+                          onChange={(e) =>
+                            updateField(
+                              "education",
+                              updateAtIndex(formData.education, idx, { gpa: e.target.value })
                             )
                           }
                         />
                       </div>
                     </div>
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <Label>Achievements (one per line)</Label>
                       <TextArea
                         rows={3}
-                        className="bg-slate-50 text-sm"
                         value={edu.achievements.join("\n")}
                         onChange={(e) =>
                           updateField(
                             "education",
                             updateAtIndex(formData.education, idx, {
                               achievements: e.target.value.split("\n"),
-                            }),
+                            })
                           )
                         }
+                        placeholder="Dean's List 2023&#10;Best Capstone Project"
                       />
                     </div>
                   </div>

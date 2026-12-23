@@ -62,11 +62,15 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Build custom public_id from filename ──
-    // If filename is provided (e.g. "Arnob_Dey"), use it
-    // Otherwise generate a timestamped name
-    const customName = filename
+    const baseName = filename
       ? sanitizeFilename(filename)
       : `upload-${Date.now()}`;
+    // Keep exact custom name for resume PDFs; add short suffix for images so
+    // uploading two images with the same filename never overwrites the first.
+    const uniqueSuffix = Math.random().toString(36).slice(2, 7);
+    const customName = isPdf
+      ? baseName || `resume-${Date.now()}`
+      : `${baseName || "image"}-${Date.now().toString(36)}-${uniqueSuffix}`;
 
     // ── Determine Cloudinary upload endpoint ──
     const uploadUrl = cloudinaryUrl;

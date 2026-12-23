@@ -22,6 +22,9 @@ export async function POST(request: NextRequest) {
 
     revalidatePath("/", "page");
     revalidatePath("/projects", "page");
+    revalidatePath("/research", "page");
+    revalidatePath("/blogs", "page");
+    revalidatePath("/sitemap.xml");
 
     return NextResponse.json({ success: true, revalidated: true });
   } catch (error) {

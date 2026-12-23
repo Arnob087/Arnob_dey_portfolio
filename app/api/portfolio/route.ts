@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getDb, COLLECTION_NAME, DOC_ID } from "@/lib/mongodb";
 import { INITIAL_DATA } from "@/lib/constants";
 import { requireAdmin } from "@/lib/auth";
@@ -9,11 +10,13 @@ export async function GET() {
   try {
     const db = await getDb();
     const collection = db.collection(COLLECTION_NAME);
-    const document = await collection.findOne({ doc_id: DOC_ID });
+    const document = await collection.findOne(
+      { doc_id: DOC_ID },
+      { projection: { _id: 0, doc_id: 0, updatedAt: 0 } }
+    );
 
     if (document) {
-      const { _id, doc_id, updatedAt, ...cleanData } = document;
-      return NextResponse.json({ success: true, data: cleanData });
+      return NextResponse.json({ success: true, data: document });
     }
 
     return NextResponse.json({ success: true, data: INITIAL_DATA });
@@ -72,6 +75,8 @@ export async function PUT(request: NextRequest) {
       result.modifiedCount > 0;
 
     if (success) {
+      // Immediately refresh layout metadata (including dynamic favicon & SEO tags)
+      revalidatePath("/", "layout");
       return NextResponse.json({ success: true });
     }
 
