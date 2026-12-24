@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getPortfolioData } from "@/lib/data";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { sanitizeString } from "@/lib/sanitize";
+import { recordAnalyticsEvent } from "@/lib/analytics";
 
 // Cache HF auth/billing cooldown in memory so we don't spam failed requests or terminal logs
 let hfCooldownUntil = 0;
@@ -166,6 +167,14 @@ export async function POST(request) {
         reply: "It looks like you didn't type anything. Ask me about skills, projects, research, or contact info!",
       });
     }
+
+    // Log visitor AI chatbot inquiry asynchronously
+    recordAnalyticsEvent(request, {
+      eventType: "chat_message",
+      path: "/",
+      target: "AI Chatbot Question",
+      detail: message.slice(0, 180),
+    }).catch(() => {});
 
     const data = await getPortfolioData();
     const geminiKey = process.env.GEMINI_API_KEY;

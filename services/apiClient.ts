@@ -1,9 +1,53 @@
 import { PortfolioData } from "@/types";
 
+export interface AdminAuthStatus {
+  authenticated: boolean;
+  passkeyAvailable: boolean;
+  strictPasskeyLock: boolean;
+  maskedEmail: string;
+}
+
+export interface AdminLoginStep1Result {
+  success: boolean;
+  requiresStep2?: boolean;
+  methods?: Array<"passkey" | "email_otp">;
+  strictPasskeyLock?: boolean;
+  maskedEmail?: string;
+  message?: string;
+  error?: string;
+}
+
 export const apiClient = {
-  login: async (
-    password: string
-  ): Promise<{ success: boolean; error?: string }> => {
+  getAuthStatus: async (): Promise<AdminAuthStatus> => {
+    try {
+      const res = await fetch("/api/auth/admin", {
+        method: "GET",
+        credentials: "include",
+        cache: "no-store",
+      });
+      const json = await res.json();
+      return {
+        authenticated: Boolean(json?.authenticated),
+        passkeyAvailable: Boolean(json?.passkeyAvailable),
+        strictPasskeyLock: Boolean(json?.strictPasskeyLock),
+        maskedEmail: String(json?.maskedEmail || ""),
+      };
+    } catch {
+      return {
+        authenticated: false,
+        passkeyAvailable: false,
+        strictPasskeyLock: false,
+        maskedEmail: "",
+      };
+    }
+  },
+
+  checkAuth: async (): Promise<boolean> => {
+    const status = await apiClient.getAuthStatus();
+    return status.authenticated;
+  },
+
+  login: async (password: string): Promise<AdminLoginStep1Result> => {
     try {
       const res = await fetch("/api/auth/admin", {
         method: "POST",
@@ -14,6 +58,77 @@ export const apiClient = {
       return await res.json();
     } catch {
       return { success: false, error: "Network error. Please try again." };
+    }
+  },
+
+  verifyOtp: async (
+    code: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const res = await fetch("/api/auth/admin/verify-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+        credentials: "include",
+      });
+      return await res.json();
+    } catch {
+      return { success: false, error: "Network error. Please try again." };
+    }
+  },
+
+  loginWithPasskey: async (): Promise<{
+    success: boolean;
+    deviceName?: string;
+    error?: string;
+  }> => {
+    try {
+      const { startAuthentication, browserSupportsWebAuthn } = await import(
+        "@simplewebauthn/browser"
+      );
+      if (!browserSupportsWebAuthn()) {
+        return {
+          success: false,
+          error: "This browser does not support Fingerprint / Passkeys.",
+        };
+      }
+
+      const optRes = await fetch("/api/auth/admin/passkey/auth-options", {
+        method: "POST",
+        credentials: "include",
+      });
+      const optJson = await optRes.json();
+      if (!optRes.ok || !optJson.success) {
+        return {
+          success: false,
+          error: optJson.error || "Could not start Passkey verification.",
+        };
+      }
+
+      const assertion = await startAuthentication({
+        optionsJSON: optJson.options,
+      });
+
+      const verifyRes = await fetch("/api/auth/admin/passkey/auth-verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ response: assertion }),
+        credentials: "include",
+      });
+      return await verifyRes.json();
+    } catch (err) {
+      const msg = (err as Error)?.message || "";
+      if (msg.toLowerCase().includes("cancel") || msg.includes("NotAllowedError")) {
+        return {
+          success: false,
+          error:
+            "Fingerprint / Passkey prompt was cancelled or no matching passkey exists on this device.",
+        };
+      }
+      return {
+        success: false,
+        error: msg || "Fingerprint / Passkey authentication failed.",
+      };
     }
   },
 

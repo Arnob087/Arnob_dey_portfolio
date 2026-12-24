@@ -18,6 +18,7 @@ import ScrollProgress from "@/components/ScrollProgress";
 import CommandPalette from "@/components/CommandPalette";
 import AmbientCanvas from "@/components/AmbientCanvas";
 import CustomCursor from "@/components/CustomCursor";
+import AnalyticsTracker from "@/components/AnalyticsTracker";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { getPortfolioData } from "@/lib/data";
 import {
@@ -174,6 +175,7 @@ export default async function RootLayout({
             <div className="fixed inset-0 -z-10 pointer-events-none bg-noise" aria-hidden="true" />
             <AmbientCanvas />
             <CustomCursor />
+            <AnalyticsTracker />
             <ScrollProgress />
             <CommandPalette data={data} />
             <Navbar

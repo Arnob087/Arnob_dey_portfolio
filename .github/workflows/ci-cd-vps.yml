@@ -1,0 +1,245 @@
+name: CI/CD — Build Standalone & Deploy to VPS
+
+on:
+  push:
+    branches:
+      - main
+      - development
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portfolio-ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # 1. SECURITY & CODE QUALITY GATE (runs on dev, PRs, and main)
+  # ─────────────────────────────────────────────────────────────
+  quality-and-security:
+    name: Security, TypeScript & Lint Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify no secret files are tracked in Git
+        run: |
+          LEAKED=$(git ls-files | grep -E '(^\.env($|\.)|\.pem$|\.key$|id_rsa|id_ed25519)' | grep -v '^\.env\.example$' || true)
+          if [ -n "$LEAKED" ]; then
+            echo "❌ Sensitive file tracked in Git:"
+            echo "$LEAKED"
+            exit 1
+          fi
+          echo "✅ No secret files tracked in Git."
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies (clean)
+        run: npm ci
+
+      - name: Security dependency audit (production deps)
+        run: npm audit --omit=dev --audit-level=high || echo "⚠️ Audit advisory reported — review recommended."
+
+      - name: Generate Next.js route types & TypeScript check
+        run: |
+          npx next typegen
+          npx tsc --noEmit
+
+      - name: Run ESLint
+        run: npm run lint
+
+  # ─────────────────────────────────────────────────────────────
+  # 2. BUILD LIGHTWEIGHT STANDALONE ARTIFACT ON GITHUB RUNNER
+  #    (Zero build load on VPS!)
+  # ─────────────────────────────────────────────────────────────
+  build-standalone:
+    name: Build Lightweight Standalone Bundle
+    needs: quality-and-security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Next.js standalone production bundle
+        env:
+          NODE_ENV: production
+          NEXT_TELEMETRY_DISABLED: "1"
+          NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL || 'https://www.arnobdey.me' }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          MONGODB_DATABASE: ${{ secrets.MONGODB_DATABASE }}
+          MONGODB_COLLECTION: ${{ secrets.MONGODB_COLLECTION }}
+          GOOGLE_SITE_VERIFICATION: ${{ secrets.GOOGLE_SITE_VERIFICATION }}
+          BING_SITE_VERIFICATION: ${{ secrets.BING_SITE_VERIFICATION }}
+        run: npm run build
+
+      - name: Package ultra-light standalone release archive
+        run: |
+          set -euo pipefail
+          test -f .next/standalone/server.js
+
+          rm -rf release-stage
+          mkdir -p release-stage/.next
+          cp -R .next/standalone/. release-stage/
+          cp -R .next/static release-stage/.next/static
+          if [ -d public ]; then
+            cp -R public release-stage/public
+          fi
+          cp deploy/ecosystem.config.cjs release-stage/ecosystem.config.cjs
+
+          # Ensure no local env files ever sneak into the artifact
+          rm -f release-stage/.env release-stage/.env.*
+
+          tar -czf release.tar.gz -C release-stage .
+          echo "📦 Standalone archive size:"
+          ls -lh release.tar.gz
+
+      - name: Upload standalone release artifact (main branch only)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: portfolio-standalone-${{ github.sha }}
+          path: release.tar.gz
+          retention-days: 3
+
+  # ─────────────────────────────────────────────────────────────
+  # 3. ATOMIC ZERO-DOWNTIME DEPLOY + HEALTH CHECK + AUTO-ROLLBACK
+  #    (Runs ONLY when pushed / merged into `main`)
+  # ─────────────────────────────────────────────────────────────
+  deploy-vps:
+    name: Deploy Standalone to Production VPS
+    needs: build-standalone
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Download standalone release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: portfolio-standalone-${{ github.sha }}
+
+      - name: Setup SSH credentials
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Upload release archive & perform atomic deploy with rollback guard
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/var/www/arnob-portfolio' }}
+          RELEASE_ID: ${{ github.run_number }}-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-i ~/.ssh/deploy_key -p $VPS_PORT -o StrictHostKeyChecking=yes -o ConnectTimeout=15"
+          REMOTE="$VPS_USER@$VPS_HOST"
+
+          echo "🚀 Preparing release directory on VPS..."
+          ssh $SSH_OPTS "$REMOTE" "mkdir -p '$VPS_APP_DIR/releases/$RELEASE_ID' '$VPS_APP_DIR/shared'"
+
+          echo "📤 Uploading lightweight standalone archive..."
+          scp -i ~/.ssh/deploy_key -P "$VPS_PORT" -o StrictHostKeyChecking=yes \
+            release.tar.gz "$REMOTE:$VPS_APP_DIR/releases/$RELEASE_ID/release.tar.gz"
+
+          echo "⚡ Switching release atomically & verifying health..."
+          ssh $SSH_OPTS "$REMOTE" bash -s -- "$VPS_APP_DIR" "$RELEASE_ID" <<'EOF'
+          set -euo pipefail
+          APP_DIR="$1"
+          REL_ID="$2"
+          REL_DIR="$APP_DIR/releases/$REL_ID"
+          CUR_LINK="$APP_DIR/current"
+          SHARED_ENV="$APP_DIR/shared/.env"
+
+          if [ ! -f "$SHARED_ENV" ]; then
+            echo "❌ Missing $SHARED_ENV on VPS. Create it once before deploying."
+            exit 1
+          fi
+
+          # Extract standalone bundle and remove archive
+          tar -xzf "$REL_DIR/release.tar.gz" -C "$REL_DIR"
+          rm -f "$REL_DIR/release.tar.gz"
+
+          # Link persistent production secrets into release
+          ln -sfn "$SHARED_ENV" "$REL_DIR/.env"
+
+          # Remember previous release for automatic rollback
+          PREV_RELEASE=""
+          if [ -L "$CUR_LINK" ]; then
+            PREV_RELEASE="$(readlink -f "$CUR_LINK" || true)"
+          fi
+
+          # Atomic symlink switch
+          ln -sfn "$REL_DIR" "$CUR_LINK"
+
+          # Start or reload PM2 process cleanly
+          cd "$CUR_LINK"
+          if pm2 describe arnob-portfolio >/dev/null 2>&1; then
+            pm2 reload ecosystem.config.cjs --update-env
+          else
+            pm2 start ecosystem.config.cjs
+          fi
+          pm2 save
+
+          # Post-deploy health check against /api/health
+          HEALTHY=0
+          for i in $(seq 1 12); do
+            if curl -fsS --max-time 3 http://127.0.0.1:3000/api/health | grep -q '"ok":true'; then
+              HEALTHY=1
+              echo "✅ Health check passed on attempt $i!"
+              break
+            fi
+            echo "⏳ Waiting for standalone server ($i/12)..."
+            sleep 2
+          done
+
+          if [ "$HEALTHY" -ne 1 ]; then
+            echo "❌ New release failed health check! Rolling back..."
+            if [ -n "$PREV_RELEASE" ] && [ -d "$PREV_RELEASE" ]; then
+              ln -sfn "$PREV_RELEASE" "$CUR_LINK"
+              cd "$CUR_LINK"
+              pm2 reload ecosystem.config.cjs --update-env
+              pm2 save
+              echo "↩️ Rolled back cleanly to $PREV_RELEASE"
+            fi
+            exit 1
+          fi
+
+          # Keep only the 3 most recent releases to save VPS disk space
+          cd "$APP_DIR/releases"
+          ls -1dt */ | tail -n +4 | xargs -r rm -rf
+          echo "🧹 Pruned old releases. Live release: $REL_ID"
+          EOF
+
+      - name: Cleanup ephemeral SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import Link from "next/link";
 import {
   Plus,
@@ -33,6 +33,10 @@ import {
   Phone,
   MapPin,
   FlaskConical,
+  Activity,
+  ShieldCheck,
+  Fingerprint,
+  ArrowLeft,
 } from "lucide-react";
 import {
   PortfolioData,
@@ -52,6 +56,8 @@ import { DEFAULT_HIGHLIGHTS } from "@/lib/constants";
 import { apiClient } from "@/services/apiClient";
 import RichTextEditor from "./RichTextEditor";
 import ImageUploadField from "./ImageUploadField";
+import AdminAnalyticsPanel from "./AdminAnalyticsPanel";
+import AdminSecurityPanel from "./AdminSecurityPanel";
 
 // ─── Helpers ──────────────────────────────────────────────
 
@@ -165,6 +171,8 @@ const OrderBtns: React.FC<{
 // ─── Types ────────────────────────────────────────────────
 
 type TabKey =
+  | "analytics"
+  | "security"
   | "profile"
   | "projects"
   | "research"
@@ -185,8 +193,40 @@ interface AdminProps {
 const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [loginStep, setLoginStep] = useState<"password" | "step2">("password");
+  const [step2Methods, setStep2Methods] = useState<Array<"passkey" | "email_otp">>([]);
+  const [step2Message, setStep2Message] = useState("");
+  const [passkeyAvailable, setPasskeyAvailable] = useState(false);
+  const [strictPasskeyLock, setStrictPasskeyLock] = useState(false);
+  const [maskedEmail, setMaskedEmail] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  useEffect(() => {
+    apiClient.getAuthStatus().then((status) => {
+      setPasskeyAvailable(status.passkeyAvailable);
+      setStrictPasskeyLock(status.strictPasskeyLock);
+      setMaskedEmail(status.maskedEmail);
+
+      let tabUnlocked = false;
+      try {
+        tabUnlocked = window.sessionStorage.getItem("ad_studio_unlocked") === "1";
+      } catch {
+        tabUnlocked = false;
+      }
+
+      if (tabUnlocked && status.authenticated) {
+        setIsAuthenticated(true);
+      } else if (tabUnlocked && !status.authenticated) {
+        try {
+          window.sessionStorage.removeItem("ad_studio_unlocked");
+        } catch {
+          // ignore
+        }
+      }
+    });
+  }, []);
 
   const [activeTab, setActiveTab] = useState<TabKey>("profile");
   const [isDirty, setIsDirty] = useState(false);
@@ -252,23 +292,79 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
     setIsDirty(true);
   }, []);
 
-  // ── Auth ──────────────────────────────────────────
+  // ── Auth (2-Step Verification + Hardware Passkey / Fingerprint) ──────────
+
+  const completeUnlock = useCallback(() => {
+    try {
+      window.sessionStorage.setItem("ad_studio_unlocked", "1");
+    } catch {
+      // ignore
+    }
+    setIsAuthenticated(true);
+    setPassword("");
+    setOtpCode("");
+    setLoginStep("password");
+    setLoginError("");
+  }, []);
+
+  const handlePasskeyLogin = useCallback(async () => {
+    setLoginError("");
+    setIsLoggingIn(true);
+    const res = await apiClient.loginWithPasskey();
+    setIsLoggingIn(false);
+    if (res.success) {
+      completeUnlock();
+    } else {
+      setLoginError(res.error || "Fingerprint / Passkey verification failed.");
+    }
+  }, [completeUnlock]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError("");
     if (!password.trim()) {
-      setLoginError("Please enter a password.");
+      setLoginError("Please enter your admin password.");
       return;
     }
     setIsLoggingIn(true);
     const result = await apiClient.login(password);
     setIsLoggingIn(false);
     if (result.success) {
-      setIsAuthenticated(true);
-      setPassword("");
+      if (result.requiresStep2) {
+        const methods = result.methods || ["email_otp"];
+        setStep2Methods(methods);
+        setStrictPasskeyLock(Boolean(result.strictPasskeyLock));
+        if (result.maskedEmail) setMaskedEmail(result.maskedEmail);
+        setStep2Message(result.message || "Complete Step 2 verification to unlock.");
+        setLoginStep("step2");
+        setPassword("");
+        // If Strict Passkey Lock is active, immediately prompt device fingerprint!
+        if (result.strictPasskeyLock && methods.includes("passkey")) {
+          handlePasskeyLogin();
+        }
+      } else {
+        completeUnlock();
+      }
     } else {
       setLoginError(result.error || "Incorrect password.");
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError("");
+    const cleaned = otpCode.replace(/\s+/g, "");
+    if (!/^\d{6}$/.test(cleaned)) {
+      setLoginError("Enter the 6-digit verification code sent to your email.");
+      return;
+    }
+    setIsLoggingIn(true);
+    const result = await apiClient.verifyOtp(cleaned);
+    setIsLoggingIn(false);
+    if (result.success) {
+      completeUnlock();
+    } else {
+      setLoginError(result.error || "Invalid or expired verification code.");
     }
   };
 
@@ -358,43 +454,157 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   };
 
   // ═══════════════════════════════════════════════════
-  // LOGIN SCREEN
+  // LOGIN SCREEN (2-Step Verification + Fingerprint / Passkey)
   // ═══════════════════════════════════════════════════
 
   if (!isAuthenticated) {
     return (
       <div className="min-h-[78vh] flex items-center justify-center px-4">
-        <div className="bg-white p-8 md:p-11 rounded-3xl shadow-xl border border-slate-200 max-w-md w-full text-center">
-          <div className="w-14 h-14 bg-indigo-50 border border-indigo-100 text-indigo-600 rounded-2xl flex items-center justify-center mx-auto mb-5">
-            <Lock size={26} />
+        <div className="bg-white p-7 sm:p-10 rounded-3xl shadow-xl border border-slate-200 max-w-md w-full text-center space-y-6">
+          <div className="space-y-3">
+            <div className="w-14 h-14 bg-indigo-50 border border-indigo-100 text-indigo-600 rounded-2xl flex items-center justify-center mx-auto">
+              {loginStep === "step2" ? (
+                step2Methods.includes("passkey") && strictPasskeyLock ? (
+                  <Fingerprint size={28} />
+                ) : (
+                  <ShieldCheck size={28} />
+                )
+              ) : (
+                <Lock size={26} />
+              )}
+            </div>
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900">
+                {loginStep === "step2"
+                  ? "Step 2: Identity Verification"
+                  : "Private Admin Vault"}
+              </h1>
+              <p className="text-slate-500 mt-1 text-xs leading-relaxed">
+                {loginStep === "step2"
+                  ? step2Message
+                  : "Protected by Two-Step Verification & Hardware Passkeys"}
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold uppercase tracking-wider">
+              <ShieldCheck size={12} />
+              {strictPasskeyLock
+                ? "Strict Passkey Device Lock Active"
+                : passkeyAvailable
+                ? "2FA + Fingerprint Ready"
+                : "2-Step Email Verification Active"}
+            </div>
           </div>
-          <h1 className="font-display text-2xl md:text-3xl font-bold text-slate-900 mb-1.5">
-            Portfolio Studio
-          </h1>
-          <p className="text-slate-500 mb-8 text-sm">
-            Enter your admin password to manage content &amp; uploads
-          </p>
-          <form onSubmit={handleLogin} className="space-y-4">
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none text-center text-lg bg-slate-50"
-              placeholder="••••••••"
-              autoFocus
-              disabled={isLoggingIn}
-            />
-            {loginError && (
-              <p className="text-rose-500 text-xs font-semibold">{loginError}</p>
-            )}
-            <button
-              type="submit"
-              disabled={isLoggingIn}
-              className="w-full bg-indigo-600 text-white py-3.5 rounded-xl font-bold text-sm hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-60"
-            >
-              {isLoggingIn ? "Verifying…" : "Unlock Studio"}
-            </button>
-          </form>
+
+          {loginStep === "password" ? (
+            <div className="space-y-4">
+              <form onSubmit={handleLogin} className="space-y-3.5">
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none text-center text-base bg-slate-50"
+                  placeholder="Step 1 · Enter Admin Password"
+                  autoFocus
+                  disabled={isLoggingIn}
+                />
+                {loginError && (
+                  <p className="text-rose-600 text-xs font-semibold bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                    {loginError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={isLoggingIn}
+                  className="w-full bg-indigo-600 text-white py-3.5 rounded-xl font-bold text-sm hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-60"
+                >
+                  {isLoggingIn ? "Verifying Step 1…" : "Continue to Step 2 →"}
+                </button>
+              </form>
+
+              {passkeyAvailable && (
+                <>
+                  <div className="flex items-center gap-3 text-[10px] font-mono uppercase tracking-widest text-slate-400">
+                    <span className="h-px flex-1 bg-slate-200" />
+                    <span>Or Trusted Device</span>
+                    <span className="h-px flex-1 bg-slate-200" />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isLoggingIn}
+                    onClick={handlePasskeyLogin}
+                    className="w-full py-3.5 px-4 rounded-xl border-2 border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 font-bold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+                  >
+                    <Fingerprint size={18} />
+                    Unlock with Fingerprint / Passkey
+                  </button>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {step2Methods.includes("passkey") && (
+                <button
+                  type="button"
+                  disabled={isLoggingIn}
+                  onClick={handlePasskeyLogin}
+                  className="w-full py-3.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 transition-all disabled:opacity-60"
+                >
+                  <Fingerprint size={18} />
+                  {isLoggingIn
+                    ? "Waiting for Fingerprint…"
+                    : "Verify with Fingerprint / Passkey"}
+                </button>
+              )}
+
+              {step2Methods.includes("email_otp") && (
+                <form onSubmit={handleVerifyOtp} className="space-y-3.5">
+                  <div className="text-left space-y-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 block text-center">
+                      6-Digit Code Sent to {maskedEmail || "Your Email"}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={otpCode}
+                      onChange={(e) =>
+                        setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                      }
+                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none text-center font-mono text-2xl tracking-[0.4em] bg-slate-50"
+                      placeholder="000000"
+                      autoFocus
+                      disabled={isLoggingIn}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isLoggingIn || otpCode.length < 6}
+                    className="w-full bg-emerald-600 text-white py-3.5 rounded-xl font-bold text-sm hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-600/20 disabled:opacity-50"
+                  >
+                    {isLoggingIn ? "Checking Code…" : "Verify Code & Unlock"}
+                  </button>
+                </form>
+              )}
+
+              {loginError && (
+                <p className="text-rose-600 text-xs font-semibold bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                  {loginError}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginStep("password");
+                  setOtpCode("");
+                  setLoginError("");
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"
+              >
+                <ArrowLeft size={13} /> Back to Password
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -405,6 +615,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   // ═══════════════════════════════════════════════════
 
   const tabs: { id: TabKey; label: string; icon: React.ReactNode; count?: number }[] = [
+    { id: "analytics", label: "Visitors & Analytics", icon: <Activity size={16} /> },
+    { id: "security", label: "Security & Passkeys", icon: <ShieldCheck size={16} /> },
     { id: "profile", label: "Identity & Hero", icon: <User size={16} /> },
     {
       id: "projects",
@@ -483,6 +695,13 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
 
         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
           <Link
+            href="/ad-vault-087x/analytics"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 text-xs font-bold transition-colors"
+          >
+            <Activity size={14} /> Visitor Analytics
+          </Link>
+
+          <Link
             href="/"
             target="_blank"
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold transition-colors"
@@ -520,6 +739,11 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
           <button
             type="button"
             onClick={async () => {
+              try {
+                window.sessionStorage.removeItem("ad_studio_unlocked");
+              } catch {
+                // ignore
+              }
               await apiClient.logout();
               setIsAuthenticated(false);
             }}
@@ -565,6 +789,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
 
         {/* ── Content Area ────────────────────────── */}
         <div className="flex-1 bg-white rounded-3xl p-5 sm:p-8 shadow-sm border border-slate-200 min-w-0">
+          {/* ════════ VISITORS & ANALYTICS TAB ════════ */}
+          {activeTab === "analytics" && <AdminAnalyticsPanel />}
+
+          {/* ════════ SECURITY, 2FA & PASSKEYS TAB ════════ */}
+          {activeTab === "security" && <AdminSecurityPanel />}
+
           {/* ════════ IDENTITY & HERO TAB ════════ */}
           {activeTab === "profile" && (
             <div className="space-y-10">
