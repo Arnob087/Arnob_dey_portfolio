@@ -29,6 +29,15 @@ export interface PendingOtpState {
   createdAt: Date;
 }
 
+export interface PendingRecoveryState {
+  challengeId: string;
+  codeHash: string;
+  cancelTokenHash: string;
+  expiresAt: Date;
+  attempts: number;
+  createdAt: Date;
+}
+
 export interface PendingWebAuthnChallenge {
   challenge: string;
   type: "register" | "authenticate";
@@ -46,7 +55,10 @@ export interface AdminSecurityEvent {
     | "blocked_device"
     | "passkey_added"
     | "passkey_removed"
-    | "lock_changed";
+    | "lock_changed"
+    | "recovery_started"
+    | "recovery_success"
+    | "recovery_cancelled";
   method: string;
   ip: string;
   location: string;
@@ -61,6 +73,7 @@ export interface AdminSecurityDoc {
   passkeys: StoredPasskey[];
   strictPasskeyLock: boolean;
   pendingOtp: PendingOtpState | null;
+  pendingRecovery: PendingRecoveryState | null;
   pendingWebAuthn: PendingWebAuthnChallenge | null;
   loginHistory: AdminSecurityEvent[];
   updatedAt: Date;
@@ -76,6 +89,7 @@ export async function getSecurityDoc(): Promise<AdminSecurityDoc> {
       passkeys: Array.isArray(existing.passkeys) ? existing.passkeys : [],
       strictPasskeyLock: Boolean(existing.strictPasskeyLock),
       pendingOtp: existing.pendingOtp || null,
+      pendingRecovery: existing.pendingRecovery || null,
       pendingWebAuthn: existing.pendingWebAuthn || null,
       loginHistory: Array.isArray(existing.loginHistory)
         ? existing.loginHistory
@@ -88,6 +102,7 @@ export async function getSecurityDoc(): Promise<AdminSecurityDoc> {
     passkeys: [],
     strictPasskeyLock: false,
     pendingOtp: null,
+    pendingRecovery: null,
     pendingWebAuthn: null,
     loginHistory: [],
     updatedAt: new Date(),
@@ -344,5 +359,168 @@ export async function sendAdminOtpEmail(
   } catch (err) {
     console.error("2FA email send failed:", err);
     return { ok: false, error: "Failed to contact email provider." };
+  }
+}
+
+export function generateEightDigitRecoveryCode(): string {
+  const part1 = String(crypto.randomInt(1000, 10000));
+  const part2 = String(crypto.randomInt(1000, 10000));
+  return `${part1}-${part2}`;
+}
+
+export function hashRecoverySecret(value: string, salt = "recovery"): string {
+  const secret =
+    process.env.ADMIN_JWT_SECRET || process.env.ADMIN_PASSWORD || "recovery-salt";
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`${salt}:${value.trim().toLowerCase()}`)
+    .digest("hex");
+}
+
+function getRequestContextMeta(request: NextRequest) {
+  const ip = getClientIp(request);
+  const { device, browser, os } = parseUserAgent(
+    request.headers.get("user-agent") || ""
+  );
+  const cityRaw = request.headers.get("x-vercel-ip-city") || "";
+  const countryCode = (
+    request.headers.get("x-vercel-ip-country") || ""
+  ).toUpperCase();
+  const location = cityRaw
+    ? `${decodeURIComponent(cityRaw)}, ${resolveCountryName(countryCode)}`
+    : countryCode
+    ? resolveCountryName(countryCode)
+    : "Local / Unknown";
+  const timeDhaka = new Date().toLocaleString("en-GB", {
+    timeZone: "Asia/Dhaka",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+  return { ip, device, browser, os, location, timeDhaka };
+}
+
+/**
+ * Send high-alert Gmail Account Recovery email with 8-digit code + 1-click Cancel link.
+ */
+export async function sendAdminRecoveryEmail(
+  code: string,
+  cancelToken: string,
+  request: NextRequest
+): Promise<{ ok: boolean; error?: string }> {
+  const apiKey = process.env.RESEND_API_KEY;
+  const fromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
+  const toEmail = getAdminEmail();
+
+  if (!apiKey || !toEmail) {
+    return { ok: false, error: "Recovery email service is not configured." };
+  }
+
+  const { origin } = resolveWebAuthnContext(request);
+  const cancelUrl = `${origin}/api/auth/admin/recovery/cancel?token=${encodeURIComponent(cancelToken)}`;
+  const meta = getRequestContextMeta(request);
+
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        from: `Portfolio Security Alert <${fromEmail}>`,
+        to: [toEmail],
+        subject: `🚨 Account Recovery Requested (${code}) — Private Admin Vault`,
+        html: `
+          <div style="font-family:Arial,sans-serif;max-width:540px;margin:0 auto;padding:24px;border:2px solid #fecdd3;border-radius:16px;background:#ffffff;">
+            <h2 style="margin:0 0 8px;color:#be123c;">🚨 Emergency Account Recovery Request</h2>
+            <p style="margin:0 0 18px;color:#334155;font-size:14px;line-height:1.6;">
+              Someone passed your <strong>Admin Password</strong> on an untrusted device (without a registered Fingerprint / Passkey) and requested <strong>Account Recovery</strong>.
+            </p>
+            <p style="margin:0 0 8px;color:#0f172a;font-size:13px;font-weight:bold;">
+              If this is YOU, enter this 8-digit Recovery Code within 10 minutes:
+            </p>
+            <div style="background:#0f172a;color:#38bdf8;font-family:monospace;font-size:30px;font-weight:800;letter-spacing:6px;text-align:center;padding:18px 20px;border-radius:12px;">
+              ${code}
+            </div>
+            <div style="margin-top:18px;padding:14px;background:#f8fafc;border-radius:10px;font-size:12px;color:#475569;line-height:1.7;">
+              <strong>Device:</strong> ${meta.device} · ${meta.browser} (${meta.os})<br/>
+              <strong>Location:</strong> ${meta.location}<br/>
+              <strong>IP Address:</strong> ${meta.ip}<br/>
+              <strong>Time (Dhaka):</strong> ${meta.timeDhaka}
+            </div>
+            <div style="margin-top:20px;text-align:center;">
+              <a href="${cancelUrl}" style="display:inline-block;background:#e11d48;color:#ffffff;text-decoration:none;font-weight:bold;font-size:13px;padding:12px 22px;border-radius:10px;">
+                ❌ This Wasn't Me — Cancel Recovery Immediately
+              </a>
+            </div>
+            <p style="margin:16px 0 0;font-size:11px;color:#94a3b8;text-align:center;">
+              Your Strict Device Lock remains ON even after recovery. Change your password if you did not request this.
+            </p>
+          </div>
+        `,
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      console.error("Resend recovery email error:", res.status, body);
+      return { ok: false, error: "Could not deliver recovery email." };
+    }
+
+    return { ok: true };
+  } catch (err) {
+    console.error("Recovery email send failed:", err);
+    return { ok: false, error: "Failed to contact email provider." };
+  }
+}
+
+/**
+ * Send confirmation email right after Account Recovery unlocks the Admin Vault.
+ */
+export async function sendRecoverySuccessAlert(
+  request: NextRequest
+): Promise<void> {
+  const apiKey = process.env.RESEND_API_KEY;
+  const fromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
+  const toEmail = getAdminEmail();
+  if (!apiKey || !toEmail) return;
+
+  const meta = getRequestContextMeta(request);
+  try {
+    await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        from: `Portfolio Security Alert <${fromEmail}>`,
+        to: [toEmail],
+        subject: "✅ Admin Vault Unlocked via Account Recovery",
+        html: `
+          <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+            <h2 style="margin:0 0 10px;color:#0f172a;">✅ Account Recovery Completed</h2>
+            <p style="margin:0 0 14px;color:#475569;font-size:14px;">
+              Your Private Admin Workspace was just unlocked using Gmail Emergency Account Recovery.
+            </p>
+            <div style="padding:14px;background:#f8fafc;border-radius:10px;font-size:12px;color:#475569;line-height:1.7;">
+              <strong>Device:</strong> ${meta.device} · ${meta.browser} (${meta.os})<br/>
+              <strong>Location:</strong> ${meta.location}<br/>
+              <strong>IP:</strong> ${meta.ip}<br/>
+              <strong>Time (Dhaka):</strong> ${meta.timeDhaka}
+            </div>
+            <p style="margin:14px 0 0;font-size:12px;color:#64748b;">
+              Tip: Open <strong>Security &amp; Passkeys</strong> inside Admin to revoke lost devices or register your new device.
+            </p>
+          </div>
+        `,
+      }),
+    });
+  } catch {
+    // Non-blocking alert
   }
 }

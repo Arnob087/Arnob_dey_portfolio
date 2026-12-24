@@ -194,7 +194,11 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState("");
   const [otpCode, setOtpCode] = useState("");
-  const [loginStep, setLoginStep] = useState<"password" | "step2">("password");
+  const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [loginStep, setLoginStep] = useState<
+    "password" | "step2" | "recover_email" | "recover_code"
+  >("password");
   const [step2Methods, setStep2Methods] = useState<Array<"passkey" | "email_otp">>([]);
   const [step2Message, setStep2Message] = useState("");
   const [passkeyAvailable, setPasskeyAvailable] = useState(false);
@@ -303,6 +307,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
     setIsAuthenticated(true);
     setPassword("");
     setOtpCode("");
+    setRecoveryEmail("");
+    setRecoveryCode("");
     setLoginStep("password");
     setLoginError("");
   }, []);
@@ -365,6 +371,45 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
       completeUnlock();
     } else {
       setLoginError(result.error || "Invalid or expired verification code.");
+    }
+  };
+
+  const handleStartRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError("");
+    if (!recoveryEmail.trim()) {
+      setLoginError("Type your full registered Gmail address to confirm your identity.");
+      return;
+    }
+    setIsLoggingIn(true);
+    const result = await apiClient.startRecovery(recoveryEmail.trim());
+    setIsLoggingIn(false);
+    if (result.success) {
+      setStep2Message(
+        result.message || "8-digit recovery code sent to your Gmail."
+      );
+      setLoginStep("recover_code");
+    } else {
+      setLoginError(result.error || "Email confirmation failed.");
+    }
+  };
+
+  const handleVerifyRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError("");
+    const digits = recoveryCode.replace(/\D/g, "");
+    if (!/^\d{8}$/.test(digits)) {
+      setLoginError("Enter the 8-digit recovery code from your Gmail (e.g. 1234-5678).");
+      return;
+    }
+    setIsLoggingIn(true);
+    const result = await apiClient.verifyRecovery(digits);
+    setIsLoggingIn(false);
+    if (result.success) {
+      setActiveTab("security");
+      completeUnlock();
+    } else {
+      setLoginError(result.error || "Invalid or expired recovery code.");
     }
   };
 
@@ -477,10 +522,16 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
               <h1 className="font-display text-2xl font-bold text-slate-900">
                 {loginStep === "step2"
                   ? "Step 2: Identity Verification"
+                  : loginStep === "recover_email" || loginStep === "recover_code"
+                  ? "Emergency Account Recovery"
                   : "Private Admin Vault"}
               </h1>
               <p className="text-slate-500 mt-1 text-xs leading-relaxed">
                 {loginStep === "step2"
+                  ? step2Message
+                  : loginStep === "recover_email"
+                  ? "Lost all registered devices? Confirm your exact owner Gmail address to receive an emergency recovery code."
+                  : loginStep === "recover_code"
                   ? step2Message
                   : "Protected by Two-Step Verification & Hardware Passkeys"}
               </p>
@@ -540,6 +591,97 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                 </>
               )}
             </div>
+          ) : loginStep === "recover_email" ? (
+            <div className="space-y-4">
+              <form onSubmit={handleStartRecovery} className="space-y-3.5">
+                <div className="text-left space-y-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 block text-center">
+                    Confirm Your Full Owner Gmail Address
+                  </label>
+                  <input
+                    type="email"
+                    value={recoveryEmail}
+                    onChange={(e) => setRecoveryEmail(e.target.value)}
+                    className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none text-center text-sm bg-slate-50"
+                    placeholder="Enter your exact Gmail address"
+                    autoFocus
+                    disabled={isLoggingIn}
+                  />
+                </div>
+                {loginError && (
+                  <p className="text-rose-600 text-xs font-semibold bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                    {loginError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={isLoggingIn}
+                  className="w-full bg-amber-600 text-white py-3.5 rounded-xl font-bold text-sm hover:bg-amber-700 transition-all shadow-lg shadow-amber-600/20 disabled:opacity-60"
+                >
+                  {isLoggingIn ? "Sending Recovery Alert…" : "Send 8-Digit Recovery Code to Gmail"}
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginStep("step2");
+                  setLoginError("");
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"
+              >
+                <ArrowLeft size={13} /> Back to Passkey Check
+              </button>
+            </div>
+          ) : loginStep === "recover_code" ? (
+            <div className="space-y-4">
+              <form onSubmit={handleVerifyRecovery} className="space-y-3.5">
+                <div className="text-left space-y-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 block text-center">
+                    Enter 8-Digit Recovery Code From Gmail
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={9}
+                    value={recoveryCode}
+                    onChange={(e) => {
+                      const d = e.target.value.replace(/\D/g, "").slice(0, 8);
+                      setRecoveryCode(d.length > 4 ? `${d.slice(0, 4)}-${d.slice(4)}` : d);
+                    }}
+                    className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none text-center font-mono text-2xl tracking-[0.25em] bg-slate-50"
+                    placeholder="0000-0000"
+                    autoFocus
+                    disabled={isLoggingIn}
+                  />
+                </div>
+                {loginError && (
+                  <p className="text-rose-600 text-xs font-semibold bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                    {loginError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={isLoggingIn || recoveryCode.replace(/\D/g, "").length < 8}
+                  className="w-full bg-emerald-600 text-white py-3.5 rounded-xl font-bold text-sm hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-600/20 disabled:opacity-50"
+                >
+                  {isLoggingIn ? "Verifying Recovery…" : "Recover & Unlock Vault"}
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginStep("password");
+                  setRecoveryEmail("");
+                  setRecoveryCode("");
+                  setLoginError("");
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"
+              >
+                <ArrowLeft size={13} /> Cancel Recovery
+              </button>
+            </div>
           ) : (
             <div className="space-y-4">
               {step2Methods.includes("passkey") && (
@@ -592,11 +734,28 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                 </p>
               )}
 
+              {loginStep === "step2" && strictPasskeyLock && (
+                <div className="pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginError("");
+                      setLoginStep("recover_email");
+                    }}
+                    className="text-xs font-bold text-indigo-600 hover:text-indigo-800 hover:underline transition-colors"
+                  >
+                    Lost all devices? Recover account via Gmail →
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
                   setLoginStep("password");
                   setOtpCode("");
+                  setRecoveryEmail("");
+                  setRecoveryCode("");
                   setLoginError("");
                 }}
                 className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"

@@ -73,6 +73,9 @@ const STATUS_BADGES: Record<string, { label: string; cls: string }> = {
   failed_otp: { label: "Wrong 2FA Code", cls: "bg-rose-50 text-rose-700 border-rose-200" },
   failed_passkey: { label: "Passkey Failed", cls: "bg-rose-50 text-rose-700 border-rose-200" },
   blocked_device: { label: "Blocked Device", cls: "bg-rose-100 text-rose-800 border-rose-300" },
+  recovery_started: { label: "Recovery Sent", cls: "bg-amber-50 text-amber-800 border-amber-300" },
+  recovery_success: { label: "Account Recovered", cls: "bg-emerald-100 text-emerald-800 border-emerald-300" },
+  recovery_cancelled: { label: "Recovery Killed", cls: "bg-rose-100 text-rose-800 border-rose-300" },
 };
 
 const AdminSecurityPanel: React.FC = () => {

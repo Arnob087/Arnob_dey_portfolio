@@ -77,6 +77,43 @@ export const apiClient = {
     }
   },
 
+  startRecovery: async (
+    email: string
+  ): Promise<{
+    success: boolean;
+    maskedEmail?: string;
+    message?: string;
+    error?: string;
+  }> => {
+    try {
+      const res = await fetch("/api/auth/admin/recovery/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+        credentials: "include",
+      });
+      return await res.json();
+    } catch {
+      return { success: false, error: "Network error. Please try again." };
+    }
+  },
+
+  verifyRecovery: async (
+    code: string
+  ): Promise<{ success: boolean; recovered?: boolean; error?: string }> => {
+    try {
+      const res = await fetch("/api/auth/admin/recovery/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+        credentials: "include",
+      });
+      return await res.json();
+    } catch {
+      return { success: false, error: "Network error. Please try again." };
+    }
+  },
+
   loginWithPasskey: async (): Promise<{
     success: boolean;
     deviceName?: string;
