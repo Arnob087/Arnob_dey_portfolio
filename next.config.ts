@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Produce ultra-lightweight `.next/standalone` bundle for zero-load VPS deployments
+  output: "standalone",
   compress: true,
   poweredByHeader: false,
   images: {
