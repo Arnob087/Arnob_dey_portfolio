@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { sanitizeString, isValidEmail } from "@/lib/sanitize";
+import { recordAnalyticsEvent } from "@/lib/analytics";
 
 function sanitizeHtml(str: string): string {
   return str
@@ -101,6 +102,13 @@ export async function POST(request: NextRequest) {
         { status: 500 }
       );
     }
+
+    recordAnalyticsEvent(request, {
+      eventType: "contact_submit",
+      path: "/",
+      target: `Contact from ${name}`,
+      detail: `${email} — ${message.slice(0, 120)}`,
+    }).catch(() => {});
 
     return NextResponse.json({ success: true });
   } catch (error) {
