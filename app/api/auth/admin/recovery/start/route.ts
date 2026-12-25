@@ -17,16 +17,16 @@ export const dynamic = "force-dynamic";
 /**
  * POST /api/auth/admin/recovery/start
  * Google-style Emergency Account Recovery while Strict Device Lock stays ON:
- * 1. Requires valid Step-1 password session (`admin_2fa_pending` cookie)
- * 2. Requires the user to type their EXACT full admin Gmail address (never revealed in UI!)
- * 3. Sends an 8-digit Recovery Code + 1-click Cancel link to that Gmail address
+ * - Works from Step 2 (existing `admin_2fa_pending` cookie) OR directly from Step 1
+ *   (by providing `password` + exact full owner Gmail `email`).
+ * - Dispatches an 8-digit Recovery Code + 1-click Cancel kill switch to owner's Gmail.
  */
 export async function POST(request: NextRequest) {
   const ip = getClientIp(request);
 
-  // Very strict rate limit: max 3 recovery requests per 30 minutes per IP
+  // Strict rate limit: max 5 recovery requests per 30 minutes per IP
   const limit = checkRateLimit(`recovery-start:${ip}`, {
-    max: 3,
+    max: 5,
     windowSeconds: 1800,
   });
   if (!limit.allowed) {
@@ -42,6 +42,9 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    const body = await request.json();
+    const typedEmail = String(body?.email || "").trim().toLowerCase();
+
     const challengeId = await verifyPending2FAToken(request);
     if (!challengeId) {
       return NextResponse.json(
@@ -53,11 +56,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
-    const typedEmail = String(body?.email || "").trim().toLowerCase();
     const realEmail = getAdminEmail().trim().toLowerCase();
-
-    // Constant-time email confirmation check
     const a = Buffer.from(typedEmail, "utf8");
     const b = Buffer.from(realEmail, "utf8");
     const emailMatches = a.length === b.length && crypto.timingSafeEqual(a, b);

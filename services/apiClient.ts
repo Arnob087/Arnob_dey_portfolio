@@ -78,7 +78,8 @@ export const apiClient = {
   },
 
   startRecovery: async (
-    email: string
+    email: string,
+    password?: string
   ): Promise<{
     success: boolean;
     maskedEmail?: string;
@@ -89,7 +90,7 @@ export const apiClient = {
       const res = await fetch("/api/auth/admin/recovery/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email, ...(password ? { password } : {}) }),
         credentials: "include",
       });
       return await res.json();
