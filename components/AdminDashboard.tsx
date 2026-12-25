@@ -195,7 +195,9 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   const [password, setPassword] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [recoveryPassword, setRecoveryPassword] = useState("");
   const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryNeedsPassword, setRecoveryNeedsPassword] = useState(false);
   const [passkeyFailCount, setPasskeyFailCount] = useState(0);
   const [loginStep, setLoginStep] = useState<
     "password" | "step2" | "recover_email" | "recover_code"
@@ -309,7 +311,9 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
     setPassword("");
     setOtpCode("");
     setRecoveryEmail("");
+    setRecoveryPassword("");
     setRecoveryCode("");
+    setRecoveryNeedsPassword(false);
     setPasskeyFailCount(0);
     setLoginStep("password");
     setLoginError("");
@@ -377,17 +381,25 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   const handleStartRecovery = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError("");
+    if (recoveryNeedsPassword && !recoveryPassword.trim()) {
+      setLoginError("Enter your Admin Password first.");
+      return;
+    }
     if (!recoveryEmail.trim()) {
       setLoginError("Type your full registered Gmail address to confirm your identity.");
       return;
     }
     setIsLoggingIn(true);
-    const result = await apiClient.startRecovery(recoveryEmail.trim());
+    const result = await apiClient.startRecovery(
+      recoveryEmail.trim(),
+      recoveryNeedsPassword ? recoveryPassword : undefined
+    );
     setIsLoggingIn(false);
     if (result.success) {
       setStep2Message(
         result.message || "8-digit recovery code sent to your Gmail."
       );
+      setRecoveryPassword("");
       setLoginStep("recover_code");
     } else {
       setLoginError(result.error || "Email confirmation failed.");
@@ -588,15 +600,50 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                     <Fingerprint size={18} />
                     Unlock with Fingerprint / Passkey
                   </button>
+
+                  {passkeyFailCount >= 3 && (
+                    <div className="pt-3 border-t border-slate-100 space-y-1.5 animate-pop-in">
+                      <p className="text-[11px] text-amber-700 font-semibold">
+                        No registered passkey found on this device after 3 attempts.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginError("");
+                          setRecoveryNeedsPassword(true);
+                          setLoginStep("recover_email");
+                        }}
+                        className="text-xs font-bold text-indigo-600 hover:text-indigo-800 hover:underline transition-colors"
+                      >
+                        All devices lost? Recover account via Gmail →
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </div>
           ) : loginStep === "recover_email" ? (
             <div className="space-y-4">
               <form onSubmit={handleStartRecovery} className="space-y-3.5">
+                {recoveryNeedsPassword && (
+                  <div className="text-left space-y-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 block text-center">
+                      Step 1 · Admin Password
+                    </label>
+                    <input
+                      type="password"
+                      value={recoveryPassword}
+                      onChange={(e) => setRecoveryPassword(e.target.value)}
+                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none text-center text-sm bg-slate-50"
+                      placeholder="Enter your Admin Password"
+                      autoFocus
+                      disabled={isLoggingIn}
+                    />
+                  </div>
+                )}
                 <div className="text-left space-y-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 block text-center">
-                    Confirm Your Full Owner Gmail Address
+                    {recoveryNeedsPassword ? "Step 2 · " : ""}Confirm Your Full Owner Gmail Address
                   </label>
                   <input
                     type="email"
@@ -604,7 +651,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                     onChange={(e) => setRecoveryEmail(e.target.value)}
                     className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none text-center text-sm bg-slate-50"
                     placeholder="Enter your exact Gmail address"
-                    autoFocus
+                    autoFocus={!recoveryNeedsPassword}
                     disabled={isLoggingIn}
                   />
                 </div>
@@ -625,12 +672,13 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
               <button
                 type="button"
                 onClick={() => {
-                  setLoginStep("step2");
+                  setLoginStep(recoveryNeedsPassword ? "password" : "step2");
+                  setRecoveryPassword("");
                   setLoginError("");
                 }}
                 className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"
               >
-                <ArrowLeft size={13} /> Back to Passkey Check
+                <ArrowLeft size={13} /> Back
               </button>
             </div>
           ) : loginStep === "recover_code" ? (
@@ -745,6 +793,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                       type="button"
                       onClick={() => {
                         setLoginError("");
+                        setRecoveryNeedsPassword(false);
                         setLoginStep("recover_email");
                       }}
                       className="text-xs font-bold text-indigo-600 hover:text-indigo-800 hover:underline transition-colors"
