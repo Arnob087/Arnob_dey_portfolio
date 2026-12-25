@@ -1,11 +1,16 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { verifyPending2FAToken } from "@/lib/auth";
+import {
+  verifyPending2FAToken,
+  createPending2FAToken,
+  setPending2FACookie,
+} from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   getAdminEmail,
   maskEmail,
   updateSecurityDoc,
+  verifyAdminPassword,
   generateEightDigitRecoveryCode,
   hashRecoverySecret,
   sendAdminRecoveryEmail,
@@ -17,14 +22,14 @@ export const dynamic = "force-dynamic";
 /**
  * POST /api/auth/admin/recovery/start
  * Google-style Emergency Account Recovery while Strict Device Lock stays ON:
- * - Works from Step 2 (existing `admin_2fa_pending` cookie) OR directly from Step 1
- *   (by providing `password` + exact full owner Gmail `email`).
- * - Dispatches an 8-digit Recovery Code + 1-click Cancel kill switch to owner's Gmail.
+ * - Triggered ONLY after 3 failed passkey attempts on an untrusted device.
+ * - Accepts Step 2 session cookie (`admin_2fa_pending`) OR `{ password, email }`
+ *   when triggered after 3 failed passkey clicks on Step 1.
+ * - Dispatches an 8-digit Recovery Code + 1-click Cancel link to owner's Gmail.
  */
 export async function POST(request: NextRequest) {
   const ip = getClientIp(request);
 
-  // Strict rate limit: max 5 recovery requests per 30 minutes per IP
   const limit = checkRateLimit(`recovery-start:${ip}`, {
     max: 5,
     windowSeconds: 1800,
@@ -44,16 +49,32 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const typedEmail = String(body?.email || "").trim().toLowerCase();
+    const typedPassword = String(body?.password || "");
 
-    const challengeId = await verifyPending2FAToken(request);
+    let challengeId = await verifyPending2FAToken(request);
+    let needSetPendingCookie = false;
+
     if (!challengeId) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Step 1 password session expired. Please re-enter your password first.",
-        },
-        { status: 401 }
-      );
+      const adminPassword = process.env.ADMIN_PASSWORD;
+      if (!adminPassword) {
+        return NextResponse.json(
+          { success: false, error: "Admin access is not configured." },
+          { status: 500 }
+        );
+      }
+      if (!typedPassword || !verifyAdminPassword(typedPassword, adminPassword)) {
+        await logSecurityEvent(request, {
+          status: "failed_password",
+          method: "Account Recovery",
+          note: "Wrong password during emergency account recovery",
+        });
+        return NextResponse.json(
+          { success: false, error: "Incorrect admin password." },
+          { status: 401 }
+        );
+      }
+      challengeId = crypto.randomBytes(16).toString("hex");
+      needSetPendingCookie = true;
     }
 
     const realEmail = getAdminEmail().trim().toLowerCase();
@@ -101,7 +122,7 @@ export async function POST(request: NextRequest) {
           challengeId,
           codeHash: hashRecoverySecret(cleanDigits, `rec:${challengeId}`),
           cancelTokenHash: hashRecoverySecret(cancelToken, "cancel"),
-          expiresAt: new Date(Date.now() + 10 * 60 * 1000), // 10 min
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
           attempts: 0,
           createdAt: new Date(),
         },
@@ -114,11 +135,18 @@ export async function POST(request: NextRequest) {
       note: `Recovery code dispatched to ${maskEmail(realEmail)}`,
     });
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
       maskedEmail: maskEmail(realEmail),
       message: `8-digit recovery code sent to ${maskEmail(realEmail)} (valid for 10 minutes).`,
     });
+
+    if (needSetPendingCookie) {
+      const pendingToken = await createPending2FAToken(challengeId);
+      setPending2FACookie(response, pendingToken);
+    }
+
+    return response;
   } catch (err) {
     console.error("Recovery start error:", err);
     return NextResponse.json(
