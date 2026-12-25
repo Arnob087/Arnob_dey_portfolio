@@ -196,6 +196,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
   const [otpCode, setOtpCode] = useState("");
   const [recoveryEmail, setRecoveryEmail] = useState("");
   const [recoveryCode, setRecoveryCode] = useState("");
+  const [passkeyFailCount, setPasskeyFailCount] = useState(0);
   const [loginStep, setLoginStep] = useState<
     "password" | "step2" | "recover_email" | "recover_code"
   >("password");
@@ -309,6 +310,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
     setOtpCode("");
     setRecoveryEmail("");
     setRecoveryCode("");
+    setPasskeyFailCount(0);
     setLoginStep("password");
     setLoginError("");
   }, []);
@@ -321,6 +323,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
     if (res.success) {
       completeUnlock();
     } else {
+      setPasskeyFailCount((prev) => prev + 1);
       setLoginError(res.error || "Fingerprint / Passkey verification failed.");
     }
   }, [completeUnlock]);
@@ -342,12 +345,9 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
         setStrictPasskeyLock(Boolean(result.strictPasskeyLock));
         if (result.maskedEmail) setMaskedEmail(result.maskedEmail);
         setStep2Message(result.message || "Complete Step 2 verification to unlock.");
+        setPasskeyFailCount(0);
         setLoginStep("step2");
         setPassword("");
-        // If Strict Passkey Lock is active, immediately prompt device fingerprint!
-        if (result.strictPasskeyLock && methods.includes("passkey")) {
-          handlePasskeyLogin();
-        }
       } else {
         completeUnlock();
       }
@@ -734,20 +734,25 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                 </p>
               )}
 
-              {loginStep === "step2" && strictPasskeyLock && (
-                <div className="pt-2 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLoginError("");
-                      setLoginStep("recover_email");
-                    }}
-                    className="text-xs font-bold text-indigo-600 hover:text-indigo-800 hover:underline transition-colors"
-                  >
-                    Lost all devices? Recover account via Gmail →
-                  </button>
-                </div>
-              )}
+              {loginStep === "step2" &&
+                step2Methods.includes("passkey") &&
+                passkeyFailCount >= 3 && (
+                  <div className="pt-3 border-t border-slate-100 space-y-1.5 animate-pop-in">
+                    <p className="text-[11px] text-amber-700 font-semibold">
+                      No registered passkey found on this device after 3 attempts.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoginError("");
+                        setLoginStep("recover_email");
+                      }}
+                      className="text-xs font-bold text-indigo-600 hover:text-indigo-800 hover:underline transition-colors"
+                    >
+                      All devices lost? Recover account via Gmail →
+                    </button>
+                  </div>
+                )}
 
               <button
                 type="button"
@@ -756,6 +761,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ data, onUpdate }) => {
                   setOtpCode("");
                   setRecoveryEmail("");
                   setRecoveryCode("");
+                  setPasskeyFailCount(0);
                   setLoginError("");
                 }}
                 className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"
