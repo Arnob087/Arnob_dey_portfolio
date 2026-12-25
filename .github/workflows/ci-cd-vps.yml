@@ -97,18 +97,24 @@ jobs:
         run: |
           set -euo pipefail
           test -f .next/standalone/server.js
+          test -d .next/standalone/node_modules/next
 
           rm -rf release-stage
           mkdir -p release-stage/.next
-          cp -R .next/standalone/. release-stage/
-          cp -R .next/static release-stage/.next/static
+          cp -a .next/standalone/. release-stage/
+          cp -a .next/static release-stage/.next/static
           if [ -d public ]; then
-            cp -R public release-stage/public
+            cp -a public release-stage/public
           fi
           cp deploy/ecosystem.config.cjs release-stage/ecosystem.config.cjs
 
           # Ensure no local env files ever sneak into the artifact
           rm -f release-stage/.env release-stage/.env.*
+
+          # Sanity check packaged standalone structure
+          test -f release-stage/server.js
+          test -d release-stage/node_modules/next
+          test -d release-stage/.next/static
 
           tar -czf release.tar.gz -C release-stage .
           echo "📦 Standalone archive size:"
@@ -201,24 +207,23 @@ jobs:
           # Atomic symlink switch
           ln -sfn "$REL_DIR" "$CUR_LINK"
 
-          # Start or reload PM2 process cleanly
+          # Recreate PM2 process cleanly so PM2 NEVER keeps a stale old release cwd!
           cd "$CUR_LINK"
-          if pm2 describe arnob-portfolio >/dev/null 2>&1; then
-            pm2 reload ecosystem.config.cjs --update-env
-          else
-            pm2 start ecosystem.config.cjs
-          fi
+          export VPS_APP_DIR="$APP_DIR"
+          pm2 delete arnob-portfolio >/dev/null 2>&1 || true
+          pm2 start ecosystem.config.cjs --update-env
           pm2 save
 
-          # Post-deploy health check against /api/health
+          # Post-deploy health check against BOTH /api/health AND homepage /
           HEALTHY=0
-          for i in $(seq 1 12); do
-            if curl -fsS --max-time 3 http://127.0.0.1:3000/api/health | grep -q '"ok":true'; then
+          for i in $(seq 1 15); do
+            if curl -fsS --max-time 4 http://127.0.0.1:3000/api/health | grep -q '"ok":true' \
+              && curl -fsS -o /dev/null --max-time 6 http://127.0.0.1:3000/; then
               HEALTHY=1
-              echo "✅ Health check passed on attempt $i!"
+              echo "✅ Health check (/api/health + /) passed on attempt $i!"
               break
             fi
-            echo "⏳ Waiting for standalone server ($i/12)..."
+            echo "⏳ Waiting for standalone server ($i/15)..."
             sleep 2
           done
 
@@ -227,17 +232,23 @@ jobs:
             if [ -n "$PREV_RELEASE" ] && [ -d "$PREV_RELEASE" ]; then
               ln -sfn "$PREV_RELEASE" "$CUR_LINK"
               cd "$CUR_LINK"
-              pm2 reload ecosystem.config.cjs --update-env
+              pm2 delete arnob-portfolio >/dev/null 2>&1 || true
+              pm2 start ecosystem.config.cjs --update-env
               pm2 save
               echo "↩️ Rolled back cleanly to $PREV_RELEASE"
             fi
             exit 1
           fi
 
-          # Keep only the 3 most recent releases to save VPS disk space
+          # Keep only the 3 most recent releases, NEVER deleting the currently active release
+          ACTIVE_NAME="$(basename "$(readlink -f "$CUR_LINK")")"
           cd "$APP_DIR/releases"
-          ls -1dt */ | tail -n +4 | xargs -r rm -rf
-          echo "🧹 Pruned old releases. Live release: $REL_ID"
+          ls -1dt */ | sed 's:/$::' | tail -n +4 | while read -r old_dir; do
+            if [ "$old_dir" != "$ACTIVE_NAME" ]; then
+              rm -rf "$old_dir"
+            fi
+          done
+          echo "🧹 Pruned old releases. Live release: $ACTIVE_NAME"
           EOF
 
       - name: Cleanup ephemeral SSH key
