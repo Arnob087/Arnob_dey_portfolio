@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyRegistrationResponse } from "@simplewebauthn/server";
 import type { RegistrationResponseJSON } from "@simplewebauthn/server";
-import { requireAdmin } from "@/lib/auth";
+import { requireAdmin, setOwnerDeviceCookie } from "@/lib/auth";
 import { sanitizeString } from "@/lib/sanitize";
-import { parseUserAgent } from "@/lib/analytics";
+import { parseUserAgent, invalidateIgnoredVisitorCache } from "@/lib/analytics";
 import {
   getSecurityDoc,
   updateSecurityDoc,
   resolveWebAuthnContext,
   logSecurityEvent,
+  excludeOwnerVisitorId,
   StoredPasskey,
 } from "@/lib/admin-security";
 
@@ -109,7 +110,13 @@ export async function POST(request: NextRequest) {
       note: `Registered "${newPasskey.deviceName}" (${rpID})`,
     });
 
-    return NextResponse.json({
+    // Mark this passkey device as Owner Device & purge its past self-visits from Visitor Analytics
+    if (typeof body?.visitorId === "string" && body.visitorId.trim()) {
+      await excludeOwnerVisitorId(body.visitorId);
+      invalidateIgnoredVisitorCache();
+    }
+
+    const res = NextResponse.json({
       success: true,
       passkey: {
         id: newPasskey.id,
@@ -119,6 +126,7 @@ export async function POST(request: NextRequest) {
       },
       strictPasskeyLock,
     });
+    return setOwnerDeviceCookie(res);
   } catch (err) {
     console.error("Passkey register-verify error:", err);
     return NextResponse.json(

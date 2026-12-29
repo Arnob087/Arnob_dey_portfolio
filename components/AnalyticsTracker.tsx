@@ -64,6 +64,18 @@ export default function AnalyticsTracker() {
       return;
     }
 
+    // Never track the portfolio owner's own passkey / admin devices
+    try {
+      if (
+        window.localStorage.getItem("ad_owner_device") === "1" ||
+        document.cookie.includes("ad_owner_device=1")
+      ) {
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+
     const visitorId = getOrCreateId(
       typeof window !== "undefined" ? window.localStorage : null,
       VISITOR_STORAGE_KEY,

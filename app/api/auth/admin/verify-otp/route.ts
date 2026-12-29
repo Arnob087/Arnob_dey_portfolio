@@ -3,16 +3,19 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   createToken,
   setSessionCookie,
+  setOwnerDeviceCookie,
   verifyPending2FAToken,
   clearPending2FACookie,
 } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { invalidateIgnoredVisitorCache } from "@/lib/analytics";
 import {
   getSecurityDoc,
   updateSecurityDoc,
   hashOtp,
   resolveWebAuthnContext,
   logSecurityEvent,
+  excludeOwnerVisitorId,
 } from "@/lib/admin-security";
 
 export const dynamic = "force-dynamic";
@@ -133,9 +136,15 @@ export async function POST(request: NextRequest) {
       method: "Password + Email 2FA",
     });
 
+    if (typeof body?.visitorId === "string" && body.visitorId.trim()) {
+      await excludeOwnerVisitorId(body.visitorId);
+      invalidateIgnoredVisitorCache();
+    }
+
     const token = await createToken();
     const response = NextResponse.json({ success: true });
     clearPending2FACookie(response);
+    setOwnerDeviceCookie(response);
     return setSessionCookie(response, token);
   } catch (err) {
     console.error("Verify OTP error:", err);

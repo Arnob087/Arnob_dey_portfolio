@@ -7,15 +7,18 @@ import type {
 import {
   createToken,
   setSessionCookie,
+  setOwnerDeviceCookie,
   clearPending2FACookie,
   verifyPending2FAToken,
 } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { invalidateIgnoredVisitorCache } from "@/lib/analytics";
 import {
   getSecurityDoc,
   updateSecurityDoc,
   resolveWebAuthnContext,
   logSecurityEvent,
+  excludeOwnerVisitorId,
 } from "@/lib/admin-security";
 
 export const dynamic = "force-dynamic";
@@ -139,12 +142,19 @@ export async function POST(request: NextRequest) {
         : `Fingerprint / Passkey (${matchedPasskey.deviceName})`,
     });
 
+    // Exclude this passkey device from Visitor Analytics & clean any past self-visits
+    if (typeof body?.visitorId === "string" && body.visitorId.trim()) {
+      await excludeOwnerVisitorId(body.visitorId);
+      invalidateIgnoredVisitorCache();
+    }
+
     const token = await createToken();
     const response = NextResponse.json({
       success: true,
       deviceName: matchedPasskey.deviceName,
     });
     clearPending2FACookie(response);
+    setOwnerDeviceCookie(response);
     return setSessionCookie(response, token);
   } catch (err) {
     console.error("Passkey auth-verify error:", err);
