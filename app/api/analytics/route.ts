@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
-import { getAnalyticsCollection, AnalyticsEventRecord } from "@/lib/analytics";
+import { requireAdmin, setOwnerDeviceCookie } from "@/lib/auth";
+import {
+  getAnalyticsCollection,
+  AnalyticsEventRecord,
+  getIgnoredOwnerVisitorIds,
+  invalidateIgnoredVisitorCache,
+} from "@/lib/analytics";
+import { excludeOwnerVisitorId } from "@/lib/admin-security";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +54,8 @@ export async function GET(request: NextRequest) {
     const search = (searchParams.get("search") || "").trim().toLowerCase();
 
     const collection = await getAnalyticsCollection();
+    const ignoredSet = await getIgnoredOwnerVisitorIds();
+    const ignoredList = Array.from(ignoredSet);
 
     const todayStart = getDhakaDayStart(0);
     let rangeStart: Date | null = null;
@@ -58,6 +66,7 @@ export async function GET(request: NextRequest) {
     const baseFilter: Record<string, unknown> = {};
     if (rangeStart) baseFilter.createdAt = { $gte: rangeStart };
     if (!includeBots) baseFilter.isBot = { $ne: true };
+    if (ignoredList.length > 0) baseFilter.visitorId = { $nin: ignoredList };
 
     // Fetch events within range (cap at 5,000 most recent for blazing-fast response)
     const [events, todayEvents, activeNowDocs, botHits] = await Promise.all([
@@ -71,6 +80,7 @@ export async function GET(request: NextRequest) {
           {
             createdAt: { $gte: todayStart },
             ...(!includeBots ? { isBot: { $ne: true } } : {}),
+            ...(ignoredList.length > 0 ? { visitorId: { $nin: ignoredList } } : {}),
           },
           { projection: { _id: 0, visitorId: 1, eventType: 1 } }
         )
@@ -78,6 +88,7 @@ export async function GET(request: NextRequest) {
       collection.distinct("visitorId", {
         createdAt: { $gte: new Date(Date.now() - 5 * 60 * 1000) },
         isBot: { $ne: true },
+        ...(ignoredList.length > 0 ? { visitorId: { $nin: ignoredList } } : {}),
       }),
       collection.countDocuments({
         ...(rangeStart ? { createdAt: { $gte: rangeStart } } : {}),
@@ -135,7 +146,13 @@ export async function GET(request: NextRequest) {
       ip: string;
       country: string;
       countryCode: string;
+      region: string;
       city: string;
+      district: string;
+      postal: string;
+      isp: string;
+      lat?: number;
+      lon?: number;
       device: string;
       browser: string;
       os: string;
@@ -145,6 +162,7 @@ export async function GET(request: NextRequest) {
       referrer: string;
       firstSeen: Date;
       lastSeen: Date;
+      sessions: Set<string>;
       pageViews: number;
       actionsCount: number;
       totalDurationSec: number;
@@ -155,10 +173,12 @@ export async function GET(request: NextRequest) {
     }
 
     const visitorMap = new Map<string, VisitorSummaryAcc>();
+    const allSessions = new Set<string>();
 
     for (const ev of events) {
       const created = new Date(ev.createdAt);
       uniqueVisitors.add(ev.visitorId);
+      if (ev.sessionId) allSessions.add(`${ev.visitorId}:${ev.sessionId}`);
 
       const dayKey = formatDhakaDateKey(created);
       if (!dailyMap.has(dayKey) && range === "all") {
@@ -244,7 +264,13 @@ export async function GET(request: NextRequest) {
           ip: ev.ip,
           country: ev.country || "Unknown",
           countryCode: ev.countryCode || "",
+          region: ev.region || "",
           city: ev.city || "Unknown",
+          district: ev.district || "",
+          postal: ev.postal || "",
+          isp: ev.isp || "",
+          lat: ev.lat,
+          lon: ev.lon,
           device: ev.device || "Desktop",
           browser: ev.browser || "Other",
           os: ev.os || "Other",
@@ -257,6 +283,7 @@ export async function GET(request: NextRequest) {
           referrer: ev.referrer || "",
           firstSeen: created,
           lastSeen: created,
+          sessions: new Set<string>(),
           pageViews: 0,
           actionsCount: 0,
           totalDurationSec: 0,
@@ -267,6 +294,14 @@ export async function GET(request: NextRequest) {
         };
         visitorMap.set(ev.visitorId, v);
       }
+
+      if (ev.sessionId) v.sessions.add(ev.sessionId);
+      if (!v.district && ev.district) v.district = ev.district;
+      if (!v.postal && ev.postal) v.postal = ev.postal;
+      if (!v.isp && ev.isp) v.isp = ev.isp;
+      if (!v.region && ev.region) v.region = ev.region;
+      if (v.lat === undefined && typeof ev.lat === "number") v.lat = ev.lat;
+      if (v.lon === undefined && typeof ev.lon === "number") v.lon = ev.lon;
 
       if (created < v.firstSeen) v.firstSeen = created;
       if (created > v.lastSeen) v.lastSeen = created;
@@ -340,41 +375,62 @@ export async function GET(request: NextRequest) {
         .slice(0, limit)
         .map(([name, count]) => ({ name, count }));
 
+    // Assign stable chronological Visitor #1, #2, ... numbers (oldest firstSeen = Visitor #1)
+    const chronoOrder = Array.from(visitorMap.values()).sort(
+      (a, b) => a.firstSeen.getTime() - b.firstSeen.getTime()
+    );
+    const visitorNumMap = new Map<string, number>();
+    chronoOrder.forEach((v, idx) => visitorNumMap.set(v.visitorId, idx + 1));
+
     const visitors = Array.from(visitorMap.values())
       .sort((a, b) => b.lastSeen.getTime() - a.lastSeen.getTime())
       .slice(0, 80)
-      .map((v) => ({
-        visitorId: v.visitorId,
-        ip: v.ip,
-        country: v.country,
-        countryCode: v.countryCode,
-        city: v.city,
-        device: v.device,
-        browser: v.browser,
-        os: v.os,
-        screen: v.screen,
-        timezone: v.timezone,
-        referrerSource: v.referrerSource,
-        referrer: v.referrer,
-        firstSeen: v.firstSeen.toISOString(),
-        lastSeen: v.lastSeen.toISOString(),
-        pageViews: v.pageViews,
-        actionsCount: v.actionsCount,
-        totalDurationSec: v.totalDurationSec,
-        pages: Array.from(v.pages),
-        sections: Array.from(v.sections),
-        lastAction: v.lastAction,
-        isBot: v.isBot,
-      }));
+      .map((v) => {
+        const visitsCount = Math.max(1, v.sessions.size);
+        return {
+          visitorNumber: visitorNumMap.get(v.visitorId) || 1,
+          visitorId: v.visitorId,
+          ip: v.ip,
+          country: v.country,
+          countryCode: v.countryCode,
+          region: v.region,
+          city: v.city,
+          district: v.district,
+          postal: v.postal,
+          isp: v.isp,
+          lat: v.lat,
+          lon: v.lon,
+          device: v.device,
+          browser: v.browser,
+          os: v.os,
+          screen: v.screen,
+          timezone: v.timezone,
+          referrerSource: v.referrerSource,
+          referrer: v.referrer,
+          firstSeen: v.firstSeen.toISOString(),
+          lastSeen: v.lastSeen.toISOString(),
+          visitsCount,
+          isReturning: visitsCount > 1,
+          pageViews: v.pageViews,
+          actionsCount: v.actionsCount,
+          totalDurationSec: v.totalDurationSec,
+          pages: Array.from(v.pages),
+          sections: Array.from(v.sections),
+          lastAction: v.lastAction,
+          isBot: v.isBot,
+        };
+      });
 
     return NextResponse.json({
       success: true,
       range,
+      excludedOwnerDevices: ignoredList.length,
       summary: {
         todayVisitors: todayVisitorSet.size,
         todayViews,
         todayActions,
         uniqueVisitors: uniqueVisitors.size,
+        totalVisits: Math.max(uniqueVisitors.size, allSessions.size),
         totalViews,
         totalActions,
         totalRequests: events.length,
@@ -415,6 +471,30 @@ export async function GET(request: NextRequest) {
     console.error("GET /api/analytics error:", error);
     return NextResponse.json(
       { success: false, error: "Failed to load analytics." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: NextRequest) {
+  const authError = await requireAdmin(request);
+  if (authError) return authError;
+
+  try {
+    const body = await request.json().catch(() => ({}));
+    const visitorId = typeof body?.visitorId === "string" ? body.visitorId.trim() : "";
+    const purgedCount = visitorId ? await excludeOwnerVisitorId(visitorId) : 0;
+    invalidateIgnoredVisitorCache();
+
+    const response = NextResponse.json({
+      success: true,
+      purgedCount,
+    });
+    return setOwnerDeviceCookie(response);
+  } catch (error) {
+    console.error("POST /api/analytics error:", error);
+    return NextResponse.json(
+      { success: false, error: "Failed to mark owner device." },
       { status: 500 }
     );
   }

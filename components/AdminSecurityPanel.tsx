@@ -140,18 +140,31 @@ const AdminSecurityPanel: React.FC = () => {
 
       const attestation = await startRegistration({ optionsJSON: optJson.options });
 
+      let visitorId = "";
+      try {
+        visitorId = window.localStorage.getItem("ad_portfolio_vid") || "";
+      } catch {
+        visitorId = "";
+      }
+
       const verifyRes = await fetch("/api/auth/admin/passkey/register-verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           response: attestation,
           deviceName: deviceLabel.trim(),
+          visitorId,
         }),
         credentials: "include",
       });
       const verifyJson = await verifyRes.json();
 
       if (verifyRes.ok && verifyJson.success) {
+        try {
+          window.localStorage.setItem("ad_owner_device", "1");
+        } catch {
+          // ignore
+        }
         setDeviceLabel("");
         setNotice({
           type: "ok",

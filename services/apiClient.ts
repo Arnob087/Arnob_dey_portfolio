@@ -17,6 +17,22 @@ export interface AdminLoginStep1Result {
   error?: string;
 }
 
+function getLocalVisitorId(): string {
+  try {
+    return window.localStorage.getItem("ad_portfolio_vid") || "";
+  } catch {
+    return "";
+  }
+}
+
+function markOwnerDeviceLocally(): void {
+  try {
+    window.localStorage.setItem("ad_owner_device", "1");
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const apiClient = {
   getAuthStatus: async (): Promise<AdminAuthStatus> => {
     try {
@@ -68,10 +84,12 @@ export const apiClient = {
       const res = await fetch("/api/auth/admin/verify-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, visitorId: getLocalVisitorId() }),
         credentials: "include",
       });
-      return await res.json();
+      const json = await res.json();
+      if (json?.success) markOwnerDeviceLocally();
+      return json;
     } catch {
       return { success: false, error: "Network error. Please try again." };
     }
@@ -106,10 +124,12 @@ export const apiClient = {
       const res = await fetch("/api/auth/admin/recovery/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, visitorId: getLocalVisitorId() }),
         credentials: "include",
       });
-      return await res.json();
+      const json = await res.json();
+      if (json?.success) markOwnerDeviceLocally();
+      return json;
     } catch {
       return { success: false, error: "Network error. Please try again." };
     }
@@ -150,10 +170,15 @@ export const apiClient = {
       const verifyRes = await fetch("/api/auth/admin/passkey/auth-verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ response: assertion }),
+        body: JSON.stringify({
+          response: assertion,
+          visitorId: getLocalVisitorId(),
+        }),
         credentials: "include",
       });
-      return await verifyRes.json();
+      const json = await verifyRes.json();
+      if (json?.success) markOwnerDeviceLocally();
+      return json;
     } catch (err) {
       const msg = (err as Error)?.message || "";
       if (msg.toLowerCase().includes("cancel") || msg.includes("NotAllowedError")) {

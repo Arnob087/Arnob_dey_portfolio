@@ -7,6 +7,7 @@ const SECRET = new TextEncoder().encode(
 
 const COOKIE_NAME = "admin_session";
 const PENDING_2FA_COOKIE = "admin_2fa_pending";
+export const OWNER_DEVICE_COOKIE = "ad_owner_device";
 const EXPIRY = "2h";
 
 /**
@@ -113,6 +114,21 @@ export function clearSessionCookie(response: NextResponse): NextResponse {
     sameSite: "strict",
     path: "/",
     maxAge: 0,
+  });
+  return response;
+}
+
+/**
+ * Mark this browser/device as the portfolio owner's trusted device (1 year)
+ * so visits from passkey/admin devices are never counted in Visitor Analytics.
+ */
+export function setOwnerDeviceCookie(response: NextResponse): NextResponse {
+  response.cookies.set(OWNER_DEVICE_COOKIE, "1", {
+    httpOnly: false, // readable by client AnalyticsTracker to skip sending requests
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 365, // 1 year
   });
   return response;
 }

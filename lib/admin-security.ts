@@ -72,6 +72,7 @@ export interface AdminSecurityDoc {
   doc_id: string;
   passkeys: StoredPasskey[];
   strictPasskeyLock: boolean;
+  ignoredVisitorIds: string[];
   pendingOtp: PendingOtpState | null;
   pendingRecovery: PendingRecoveryState | null;
   pendingWebAuthn: PendingWebAuthnChallenge | null;
@@ -88,6 +89,9 @@ export async function getSecurityDoc(): Promise<AdminSecurityDoc> {
       ...existing,
       passkeys: Array.isArray(existing.passkeys) ? existing.passkeys : [],
       strictPasskeyLock: Boolean(existing.strictPasskeyLock),
+      ignoredVisitorIds: Array.isArray(existing.ignoredVisitorIds)
+        ? existing.ignoredVisitorIds
+        : [],
       pendingOtp: existing.pendingOtp || null,
       pendingRecovery: existing.pendingRecovery || null,
       pendingWebAuthn: existing.pendingWebAuthn || null,
@@ -101,6 +105,7 @@ export async function getSecurityDoc(): Promise<AdminSecurityDoc> {
     doc_id: SECURITY_DOC_ID,
     passkeys: [],
     strictPasskeyLock: false,
+    ignoredVisitorIds: [],
     pendingOtp: null,
     pendingRecovery: null,
     pendingWebAuthn: null,
@@ -522,5 +527,39 @@ export async function sendRecoverySuccessAlert(
     });
   } catch {
     // Non-blocking alert
+  }
+}
+
+/**
+ * Mark a visitorId as belonging to the portfolio owner's passkey/admin device,
+ * and purge any previously logged self-visits from `visitor_analytics`.
+ */
+export async function excludeOwnerVisitorId(
+  visitorId?: string
+): Promise<number> {
+  const cleanId = String(visitorId || "").trim().slice(0, 60);
+  if (!cleanId) return 0;
+
+  try {
+    const db = await getDb();
+    const secCol = db.collection<AdminSecurityDoc>(SECURITY_COLLECTION);
+    await secCol.updateOne(
+      { doc_id: SECURITY_DOC_ID },
+      {
+        $addToSet: { ignoredVisitorIds: cleanId },
+        $set: { doc_id: SECURITY_DOC_ID, updatedAt: new Date() },
+      },
+      { upsert: true }
+    );
+
+    const analyticsColName =
+      process.env.MONGODB_ANALYTICS_COLLECTION || "visitor_analytics";
+    const delRes = await db
+      .collection(analyticsColName)
+      .deleteMany({ visitorId: cleanId });
+    return delRes.deletedCount || 0;
+  } catch (err) {
+    console.warn("Owner visitor exclusion skipped:", (err as Error)?.message || err);
+    return 0;
   }
 }

@@ -32,11 +32,13 @@ type RangeKey = "today" | "7d" | "30d" | "all";
 interface AnalyticsResponse {
   success: boolean;
   range: string;
+  excludedOwnerDevices?: number;
   summary: {
     todayVisitors: number;
     todayViews: number;
     todayActions: number;
     uniqueVisitors: number;
+    totalVisits?: number;
     totalViews: number;
     totalActions: number;
     totalRequests: number;
@@ -66,11 +68,18 @@ interface AnalyticsResponse {
   topSections: { name: string; count: number }[];
   topActions: { eventType: string; target: string; count: number }[];
   visitors: {
+    visitorNumber?: number;
     visitorId: string;
     ip: string;
     country: string;
     countryCode: string;
+    region?: string;
     city: string;
+    district?: string;
+    postal?: string;
+    isp?: string;
+    lat?: number;
+    lon?: number;
     device: string;
     browser: string;
     os: string;
@@ -80,6 +89,8 @@ interface AnalyticsResponse {
     referrer: string;
     firstSeen: string;
     lastSeen: string;
+    visitsCount?: number;
+    isReturning?: boolean;
     pageViews: number;
     actionsCount: number;
     totalDurationSec: number;
@@ -147,6 +158,34 @@ function formatRelative(iso: string): string {
   return `${Math.floor(diffSec / 86400)}d ago`;
 }
 
+function formatDetailedLocation(v: {
+  district?: string;
+  city?: string;
+  region?: string;
+  country?: string;
+  postal?: string;
+}): string {
+  const parts: string[] = [];
+  if (v.district) parts.push(v.district);
+  if (v.city && !parts.includes(v.city)) parts.push(v.city);
+  if (v.region && v.region !== v.city && !parts.includes(v.region)) {
+    parts.push(v.region);
+  }
+  if (v.country && !parts.includes(v.country)) parts.push(v.country);
+  const base = parts.filter(Boolean).join(", ") || "Unknown Location";
+  return v.postal ? `${base} (${v.postal})` : base;
+}
+
+function buildOsmEmbedUrl(lat: number, lon: number): string {
+  const delta = 0.035;
+  const bbox = `${(lon - delta).toFixed(5)},${(lat - delta).toFixed(5)},${(
+    lon + delta
+  ).toFixed(5)},${(lat + delta).toFixed(5)}`;
+  return `https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(
+    bbox
+  )}&layer=mapnik&marker=${lat.toFixed(5)},${lon.toFixed(5)}`;
+}
+
 const EVENT_BADGE_STYLES: Record<string, { label: string; cls: string }> = {
   page_view: { label: "Page View", cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
   section_view: { label: "Section", cls: "bg-sky-50 text-sky-700 border-sky-200" },
@@ -175,6 +214,7 @@ const AdminAnalyticsPanel: React.FC = () => {
   const [subView, setSubView] = useState<"visitors" | "events">("visitors");
 
   const [selectedVisitor, setSelectedVisitor] = useState<string>("");
+  const [openMapVisitorId, setOpenMapVisitorId] = useState<string>("");
   const [eventFilter, setEventFilter] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
@@ -218,6 +258,29 @@ const AdminAnalyticsPanel: React.FC = () => {
     },
     [range, includeBots, selectedVisitor, eventFilter, searchQuery]
   );
+
+  useEffect(() => {
+    // Run once on mount: mark this authenticated admin/passkey browser as Owner Device
+    // and purge any previously logged self-visits from Visitor Analytics.
+    try {
+      window.localStorage.setItem("ad_owner_device", "1");
+      const vid = window.localStorage.getItem("ad_portfolio_vid") || "";
+      fetch("/api/analytics", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visitorId: vid }),
+        credentials: "same-origin",
+      })
+        .then((r) => r.json())
+        .then((j) => {
+          if (j?.purgedCount > 0) fetchAnalytics(true);
+        })
+        .catch(() => {});
+    } catch {
+      // non-blocking
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     fetchAnalytics(false);
@@ -276,6 +339,9 @@ const AdminAnalyticsPanel: React.FC = () => {
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               {summary?.activeNow ?? 0} Active Now
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-bold">
+              Your Passkey / Admin Devices Excluded
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -395,7 +461,7 @@ const AdminAnalyticsPanel: React.FC = () => {
                 {analytics.summary.uniqueVisitors}
               </p>
               <p className="text-[11px] text-slate-500 mt-1">
-                Selected range ({range.toUpperCase()})
+                {analytics.summary.totalVisits ?? analytics.summary.uniqueVisitors} total sessions ({range.toUpperCase()})
               </p>
             </div>
 
@@ -820,83 +886,152 @@ const AdminAnalyticsPanel: React.FC = () => {
             {subView === "visitors" ? (
               analytics.visitors.length > 0 ? (
                 <div className="divide-y divide-slate-100">
-                  {analytics.visitors.map((v) => (
-                    <div
-                      key={v.visitorId}
-                      className="p-4 sm:p-5 hover:bg-slate-50/80 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                    >
-                      <div className="space-y-2 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-lg bg-slate-900 text-white">
-                            {v.visitorId}
-                          </span>
-                          <span className="text-xs font-semibold text-slate-800 flex items-center gap-1">
-                            <span>{countryCodeToFlag(v.countryCode)}</span>
-                            {v.city}, {v.country}
-                          </span>
-                          <span className="font-mono text-[11px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                            IP: {v.ip}
-                          </span>
-                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
-                            <DeviceIcon device={v.device} /> {v.device} · {v.browser} · {v.os}
-                          </span>
-                          {v.referrerSource && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-700 bg-cyan-50 border border-cyan-200/70 px-2 py-0.5 rounded-md">
-                              <ExternalLink size={10} /> {v.referrerSource}
-                            </span>
-                          )}
-                        </div>
+                  {analytics.visitors.map((v) => {
+                    const hasCoords =
+                      typeof v.lat === "number" && typeof v.lon === "number";
+                    const mapOpen = openMapVisitorId === v.visitorId;
+                    const locationLabel = formatDetailedLocation(v);
+                    const visitsCount = v.visitsCount || 1;
 
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                          <span className="text-slate-400 font-semibold">Pages:</span>
-                          {v.pages.map((pg) => (
-                            <span
-                              key={pg}
-                              className="font-mono px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold"
-                            >
-                              {pg}
-                            </span>
-                          ))}
-                          {v.sections.length > 0 && (
-                            <>
-                              <span className="text-slate-300 mx-1">|</span>
-                              <span className="text-slate-400 font-semibold">Sections:</span>
-                              <span className="text-slate-600 truncate max-w-md">
-                                {v.sections.join(", ")}
+                    return (
+                      <div
+                        key={v.visitorId}
+                        className="p-4 sm:p-5 hover:bg-slate-50/80 transition-colors space-y-3"
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="space-y-2 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-lg bg-slate-900 text-white">
+                                Visitor #{v.visitorNumber ?? 1}
                               </span>
-                            </>
-                          )}
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                  v.isReturning
+                                    ? "bg-amber-50 text-amber-800 border-amber-200"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                }`}
+                              >
+                                {v.isReturning
+                                  ? `Returning · ${visitsCount} visits`
+                                  : "1st Visit"}
+                              </span>
+                              <span className="text-xs font-semibold text-slate-800 flex items-center gap-1">
+                                <span>{countryCodeToFlag(v.countryCode)}</span>
+                                {locationLabel}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                                IP: {v.ip}
+                              </span>
+                              {v.isp && (
+                                <span className="text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2 py-0.5 rounded-md">
+                                  ISP: {v.isp}
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
+                                <DeviceIcon device={v.device} /> {v.device} · {v.browser} · {v.os}
+                              </span>
+                              {v.referrerSource && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-700 bg-cyan-50 border border-cyan-200/70 px-2 py-0.5 rounded-md">
+                                  <ExternalLink size={10} /> {v.referrerSource}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-slate-400 font-semibold">Pages:</span>
+                              {v.pages.map((pg) => (
+                                <span
+                                  key={pg}
+                                  className="font-mono px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold"
+                                >
+                                  {pg}
+                                </span>
+                              ))}
+                              {v.sections.length > 0 && (
+                                <>
+                                  <span className="text-slate-300 mx-1">|</span>
+                                  <span className="text-slate-400 font-semibold">Sections:</span>
+                                  <span className="text-slate-600 truncate max-w-md">
+                                    {v.sections.join(", ")}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <p className="text-xs text-slate-500">
+                              <span className="font-semibold text-slate-700">Latest:</span>{" "}
+                              {v.lastAction} &bull;{" "}
+                              <span className="font-mono">{formatDhakaTime(v.lastSeen)}</span>{" "}
+                              ({formatRelative(v.lastSeen)}) &bull;{" "}
+                              <span className="font-mono text-[10px] text-slate-400">
+                                ID: {v.visitorId}
+                              </span>
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <div className="text-right font-mono text-[11px] text-slate-600 mr-1">
+                              <p>
+                                <strong className="text-slate-900">{v.pageViews}</strong> views ·{" "}
+                                <strong className="text-slate-900">{v.actionsCount}</strong> actions
+                              </p>
+                              <p className="text-slate-400">
+                                Stay: {formatDuration(v.totalDurationSec)}
+                                {v.screen ? ` · ${v.screen}` : ""}
+                              </p>
+                            </div>
+                            {hasCoords && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenMapVisitorId(mapOpen ? "" : v.visitorId)
+                                }
+                                className={`inline-flex items-center gap-1 px-3 py-2 rounded-xl border text-xs font-bold transition-colors ${
+                                  mapOpen
+                                    ? "bg-emerald-600 text-white border-emerald-600"
+                                    : "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200"
+                                }`}
+                              >
+                                <MapPin size={13} /> {mapOpen ? "Hide Map" : "Map"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => inspectVisitor(v.visitorId)}
+                              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white text-xs font-bold transition-colors"
+                            >
+                              Journey <ArrowUpRight size={13} />
+                            </button>
+                          </div>
                         </div>
 
-                        <p className="text-xs text-slate-500">
-                          <span className="font-semibold text-slate-700">Latest:</span>{" "}
-                          {v.lastAction} &bull;{" "}
-                          <span className="font-mono">{formatDhakaTime(v.lastSeen)}</span>{" "}
-                          ({formatRelative(v.lastSeen)})
-                        </p>
+                        {hasCoords && mapOpen && (
+                          <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 space-y-0">
+                            <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <span className="font-semibold text-slate-700 flex items-center gap-1.5">
+                                <MapPin size={12} className="text-rose-500" />
+                                Approx. IP Location: {locationLabel} ({v.lat!.toFixed(4)}, {v.lon!.toFixed(4)})
+                              </span>
+                              <a
+                                href={`https://www.google.com/maps?q=${v.lat},${v.lon}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:underline"
+                              >
+                                Open in Google Maps <ExternalLink size={11} />
+                              </a>
+                            </div>
+                            <iframe
+                              title={`Map for Visitor #${v.visitorNumber ?? 1}`}
+                              src={buildOsmEmbedUrl(v.lat!, v.lon!)}
+                              className="w-full h-56 border-0"
+                              loading="lazy"
+                            />
+                          </div>
+                        )}
                       </div>
-
-                      <div className="flex items-center gap-3 shrink-0">
-                        <div className="text-right font-mono text-[11px] text-slate-600">
-                          <p>
-                            <strong className="text-slate-900">{v.pageViews}</strong> views ·{" "}
-                            <strong className="text-slate-900">{v.actionsCount}</strong> actions
-                          </p>
-                          <p className="text-slate-400">
-                            Stay: {formatDuration(v.totalDurationSec)}
-                            {v.screen ? ` · ${v.screen}` : ""}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => inspectVisitor(v.visitorId)}
-                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white text-xs font-bold transition-colors"
-                        >
-                          Journey <ArrowUpRight size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="py-16 text-center space-y-2">

@@ -31,8 +31,13 @@ export async function POST(request: NextRequest) {
       ? rawType
       : "click";
 
+    const cookieVid = request.cookies.get("ad_vid")?.value || "";
+    const bodyVid =
+      typeof body.visitorId === "string" ? body.visitorId.trim().slice(0, 40) : "";
+    const resolvedVid = cookieVid || bodyVid || undefined;
+
     await recordAnalyticsEvent(request, {
-      visitorId: typeof body.visitorId === "string" ? body.visitorId : undefined,
+      visitorId: resolvedVid,
       sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
       eventType,
       path: typeof body.path === "string" ? body.path : "/",
@@ -46,7 +51,18 @@ export async function POST(request: NextRequest) {
         typeof body.durationSec === "number" ? body.durationSec : undefined,
     });
 
-    return NextResponse.json({ ok: true });
+    const response = NextResponse.json({ ok: true });
+    // Persist long-lived visitor cookie so returning visitors are ALWAYS matched as the same visitor
+    if (!cookieVid && resolvedVid) {
+      response.cookies.set("ad_vid", resolvedVid, {
+        httpOnly: false,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/",
+        maxAge: 60 * 60 * 24 * 365, // 1 year
+      });
+    }
+    return response;
   } catch {
     return NextResponse.json({ ok: false }, { status: 500 });
   }
